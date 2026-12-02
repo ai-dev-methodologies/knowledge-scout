@@ -320,6 +320,20 @@ fn a_provider_never_sees_the_redis_secret() {
     assert!(leaked.is_empty(), "the provider saw {leaked}");
 }
 
+/// A card that passes `ks card validate` (all L1 fields, at `<data>/cards/mem/<id>.md`), so `ks search` serves it.
+fn served_card(url: &str, title: &str) -> ks_core::card::Card {
+    let mut c = ks_core::card::Card::new(url);
+    c.title = Some(title.into());
+    c.topic = Some("mem".into());
+    c.evidence_type = Some("tutorial".into());
+    c.tech_keywords = vec!["vector-db".into(), "embedding".into(), "retrieval".into()];
+    c.problems = vec!["벡터 검색".into(), "기억 저장".into()];
+    c.summary = vec!["첫째 줄 요약입니다 열 자 이상.".into(), "둘째 줄 요약입니다 열 자 이상.".into(), "셋째 줄 요약입니다 열 자 이상.".into()];
+    c.limits = "한계 설명 한 줄입니다 열 자 이상.".into();
+    c.new_terms = c.tech_keywords.clone();
+    c
+}
+
 #[test]
 fn cards_we_have_are_dropped_as_duplicates_and_feed_novelty() {
     let t = Tmp::new();
@@ -328,10 +342,12 @@ fn cards_we_have_are_dropped_as_duplicates_and_feed_novelty() {
     fs::create_dir_all(data.join("cards/mem")).unwrap();
     fs::create_dir_all(data.join("vocab")).unwrap();
     fs::write(data.join("vocab/terms.json"), r#"{"version":1,"terms":[]}"#).unwrap();
-    // we already have the bread article as a card, and a card close to the vector database one
-    for (url, title) in [("https://blog.example.com/bread", "Baking bread at home"), ("https://other.example.com/vdb", "A vector database primer, revisited")] {
-        let mut c = ks_core::card::Card::new(url);
-        c.title = Some(title.into());
+    // we already have the bread article as a card (any card file counts as collected), and a served card close to the
+    // vector database one
+    let mut bread = ks_core::card::Card::new("https://blog.example.com/bread");
+    bread.title = Some("Baking bread at home".into());
+    let vdb = served_card("https://other.example.com/vdb", "A vector database primer, revisited");
+    for c in [bread, vdb] {
         fs::write(data.join(format!("cards/mem/{}.md", c.id)), c.render()).unwrap();
     }
     let cfg = fs::read_to_string(d.join("discovery.yaml")).unwrap();
@@ -351,4 +367,27 @@ fn cards_we_have_are_dropped_as_duplicates_and_feed_novelty() {
     let d2 = setup(&t2, &["memory"], 60);
     let v = json_out(&ks(&d2, &["poll"], NOW));
     assert!(v["novelty"].as_str().unwrap().starts_with("unavailable"), "{v}");
+}
+
+/// File novelty ranks the cards `ks search --backend file` serves: a card file the validation gate excludes (here it
+/// has no topic, so it sits in no topic directory) does not make a new article look already covered.
+#[test]
+fn novelty_counts_only_the_cards_ks_search_serves() {
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    let data = t.join("data");
+    fs::create_dir_all(data.join("cards/mem")).unwrap();
+    fs::create_dir_all(data.join("vocab")).unwrap();
+    fs::write(data.join("vocab/terms.json"), r#"{"version":1,"terms":[]}"#).unwrap();
+    let mut excluded = ks_core::card::Card::new("https://other.example.com/vdb");
+    excluded.title = Some("A vector database primer, revisited".into());
+    fs::write(data.join(format!("cards/mem/{}.md", excluded.id)), excluded.render()).unwrap();
+    let cfg = fs::read_to_string(d.join("discovery.yaml")).unwrap();
+    fs::write(d.join("discovery.yaml"), format!("{cfg}cards:\n  data: ../data\n  novelty: file\n")).unwrap();
+
+    let v = json_out(&ks(&d, &["poll"], NOW));
+    assert_eq!(v["novelty"], "cards (file)", "{v}");
+    let cands = rows(&d.join("candidates.jsonl"));
+    let vdb = cands.iter().find(|c| c["title"] == "A vector database primer").unwrap();
+    assert!(vdb["score"]["N"].as_f64().unwrap() >= 0.5, "an excluded card lowered novelty: {vdb}");
 }

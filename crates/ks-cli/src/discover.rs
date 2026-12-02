@@ -199,7 +199,7 @@ fn novelty(dir: &Dir, st: &State) -> (Box<dyn Novelty>, String) {
         let vocab_path = crate::mcp::vocab_path(&data, c.vocab.as_ref().map(|v| dir.resolve(v)))?;
         let (vocab, vocab_fp) = Vocab::load_with_fingerprint(&vocab_path)?;
         Ok(match c.novelty {
-            NoveltyBackend::File => (Box::new(CardsNovelty { cards: ks_core::collect::load_cards(&data.join("cards"))?, vocab }), "cards (file)".into()),
+            NoveltyBackend::File => (Box::new(CardsNovelty { cards: ks_core::pool::load_pool(&data.join("cards"))?.cards, vocab }), "cards (file)".into()),
             _ => {
                 let mut index = Index::from_env()?;
                 let now = Fingerprints { vocab_fp, cards_fp: cards_fingerprint(&data.join("cards"))? };

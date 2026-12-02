@@ -60,7 +60,7 @@ fn best(r: &Ranking, terms: usize) -> f64 {
     r.found.iter().map(|f| similarity(f.text_hits.len(), terms)).fold(0.0, f64::max)
 }
 
-/// ks search over the card files.
+/// ks search over the card files: give it the cards `ks search --backend file` serves (`pool::load_pool`).
 pub struct CardsNovelty {
     pub cards: Vec<Card>,
     pub vocab: Vocab,

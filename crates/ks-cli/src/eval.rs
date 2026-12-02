@@ -6,13 +6,14 @@ use crate::Backend;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, ValueEnum};
 use ks_core::card::Card;
-use ks_core::collect::{collect, load_cards};
+use ks_core::collect::collect;
 use ks_core::eval::{build_report, compare, parse_golden, render_comparison, render_markdown, render_report, render_side_by_side, Golden, Report, RunQuery, MIN_DEPTH, SCHEMA, VERSION};
 use ks_core::fusion::embed::{Embedder, HttpEmbedder, NoEmbedder};
 use ks_core::fusion::model::DIM;
 use ks_core::fusion::redis::{check_prefix_with, connect, inspect, Searcher, DEFAULT_PREFIX};
 use ks_core::fusion::switch::{Mode, Switch, SystemClock};
 use ks_core::index::{cards_fingerprint, env_url_and_prefix, Fingerprints, Index};
+use ks_core::pool::load_pool;
 use ks_core::vocab::Vocab;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -105,7 +106,8 @@ pub fn run(a: EvalArgs) -> Result<ExitCode> {
         }
         None => None,
     };
-    let cards = load_cards(&a.data.join("cards"))?;
+    // the cards `ks search` and `ks index rebuild` serve: files the validation gate excludes are not scored
+    let cards = load_pool(&a.data.join("cards"))?.cards;
     check_labels(&golden, &cards, &a)?;
     let depth = a.k.max(MIN_DEPTH);
 

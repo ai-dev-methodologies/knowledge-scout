@@ -222,6 +222,47 @@ fn baseline_markdown_table_shows_the_baseline_numbers() {
     }
 }
 
+/// A copy of the sample pool under `<dir>/data` (same topic directories, same vocabulary).
+fn copy_pool(dir: &Path) -> PathBuf {
+    let data = dir.join("data");
+    fs::create_dir_all(data.join("vocab")).unwrap();
+    fs::copy(pool().join("vocab/terms.json"), data.join("vocab/terms.json")).unwrap();
+    for e in fs::read_dir(pool().join("cards")).unwrap() {
+        let topic = e.unwrap().path();
+        let to = data.join("cards").join(topic.file_name().unwrap());
+        fs::create_dir_all(&to).unwrap();
+        for f in fs::read_dir(&topic).unwrap() {
+            let f = f.unwrap().path();
+            fs::copy(&f, to.join(f.file_name().unwrap())).unwrap();
+        }
+    }
+    data
+}
+
+/// `ks eval` scores the cards `ks search` and the index serve: card files the validation gate excludes (here a
+/// topicless copy of every sample card under another source) change no rank.
+#[test]
+fn excluded_card_files_are_not_scored() {
+    let dir = tmp("excluded");
+    let data = copy_pool(&dir);
+    for e in fs::read_dir(pool().join("cards")).unwrap() {
+        let topic = e.unwrap().path();
+        for f in fs::read_dir(&topic).unwrap() {
+            let mut c = Card::parse(&fs::read_to_string(f.unwrap().path()).unwrap()).unwrap();
+            c.card_key = format!("{}#copy", c.card_key);
+            c.id = ks_core::card::card_id(&c.card_key);
+            c.topic = None;
+            fs::write(data.join("cards").join(topic.file_name().unwrap()).join(format!("{}.md", c.id)), c.render()).unwrap();
+        }
+    }
+    let o = ks(&["eval", "--golden", s(golden()), "--data", s(&data), "--backend", "file", "--format", "json"], &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    let got: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let want = report(&[]);
+    assert_eq!((&got["queries"], &got["macro"]), (&want["queries"], &want["macro"]), "excluded card files changed the scores");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 // ---- Redis ----
 
 struct Purge(String, String);
@@ -251,16 +292,8 @@ fn redis_and_file_backends_score_the_same() {
     assert_eq!(without_latency(redis), without_latency(report(&[])), "Redis and file backend give identical scores");
     // fail closed, as `ks search` does: an index built from other card files is refused
     let dir = tmp("stale");
-    let data = dir.join("data");
-    fs::create_dir_all(data.join("vocab")).unwrap();
-    fs::copy(&vocab, data.join("vocab/terms.json")).unwrap();
+    let data = copy_pool(&dir);
     fs::create_dir_all(data.join("cards/t")).unwrap();
-    for e in fs::read_dir(pool().join("cards")).unwrap() {
-        for f in fs::read_dir(e.unwrap().path()).unwrap() {
-            let f = f.unwrap().path();
-            fs::copy(&f, data.join("cards/t").join(f.file_name().unwrap())).unwrap();
-        }
-    }
     fs::write(data.join("cards/t/extra.md"), Card::new("https://example.com/extra").render()).unwrap();
     let o = ks(&["eval", "--golden", s(golden()), "--data", s(&data)], &env);
     assert_eq!(o.status.code(), Some(2), "{}", out(&o));
