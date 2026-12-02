@@ -6,6 +6,7 @@ pub mod collect;
 pub mod fusion;
 pub mod index;
 pub mod normalize;
+pub mod pool;
 pub mod queue;
 pub mod testkit;
 pub mod validate;
