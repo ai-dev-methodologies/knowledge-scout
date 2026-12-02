@@ -24,6 +24,8 @@ Describe a task and this tool finds **prioritized candidates** in the technical 
      ks auth google | ks auth logout --yes | ks browser connect/disconnect | ks handoff | ks resume | ks status
      ks research search --engine google-browser --mode headless|headful [--queue <file> [--data <dir>]]
      ks card id | ks card import | ks card validate | ks index rebuild | ks record dump   (/ks:add decides the card id with ks card id)
+     ks eval   (search quality against a golden file, section 10)
+     ks discover init | plan | poll | review | decide | queue | stats   (what to collect next, section 11)
      planned: ks export --scope team
    collection adapters
      google-browser (default; Rust daemon + CDP client derived from agent-browser + gstack-style handoff/resume)
@@ -49,7 +51,7 @@ Describe a task and this tool finds **prioritized candidates** in the technical 
 
    The result also reports the search scope (`l1_cards`: the number of cards searched). Query terms that are not in the vocabulary are returned in `unknown_terms`, so a term missing from the vocabulary does not silently produce 0 results.
 
-   The Redis index stores, in its meta, the fingerprints (`vocab_fp`, `cards_fp`) of the vocabulary file and card files that `ks index rebuild` read. Right before searching, `ks search` and `ks_search` compare them with the current fingerprints; if they differ, or the index is an old one without fingerprints, the search is not run and the user is pointed to `ks index rebuild --data <dir> --vocab <file>`. `ks mcp serve` stays up for a long time, so it compares on every search. The card fingerprint looks only at the file list and each file's size and modification time, so it cannot catch a change that was overwritten with the same size at the same time. The file backend used in tests does not compare. A rebuild clears the meta as soon as it starts and writes it back with a new `build_id` when it finishes. After a search finishes, it reads the meta again; if a rebuild happened in between, it discards the result and returns an error telling the user to search again. A rebuild runs holding `<prefix>rebuild-lock` (SET NX, 15-minute expiry, released after comparing the token), so only one runs at a time.
+   The Redis index stores, in its meta, the fingerprints (`vocab_fp`, `cards_fp`) of the vocabulary file and card files that `ks index rebuild` read. Right before searching, `ks search` and `ks_search` compare them with the current fingerprints; if they differ, or the index is an old one without fingerprints, the search is not run and the user is pointed to `ks index rebuild --data <dir> --vocab <file>`. `ks mcp serve` stays up for a long time, so it compares on every search. The card fingerprint looks only at the file list and each file's size and modification time, so it cannot catch a change that was overwritten with the same size at the same time. The file backend used in tests does not compare. A rebuild builds a new index beside the one that serves and switches the meta to it in one step (section 10), so the meta always names a complete index. After a search finishes, it reads the meta again; if a rebuild switched the index in between, it discards the result and returns an error telling the user to search again. A rebuild runs holding `<prefix>rebuild-lock` (SET NX, 15-minute expiry, released after comparing the token), so only one runs at a time.
 3. **Judging** (session model, reads only the cards): A is the same problem, B is borrowing the technique, C is only the field overlapping, and the rest are excluded. The card's limitation text is shown alongside, and a human checks whether the conditions actually fit.
 4. **Direction and application log** (`ks_record`)
 
@@ -135,3 +137,60 @@ ks research search --engine google-browser --query "<query>" --queue <file> [--d
 `skipped_known` counts the results not written because their `card_key` was already in the file, already has a card, or came twice in the run. Without `--queue` nothing changes.
 
 **Scope.** Only the CLI writes a queue. The MCP tool `ks_search_web` does not take a queue yet (planned).
+
+## 10. Index lifecycle
+
+`ks index rebuild` has three stages: a validation gate, a versioned build, and an atomic switch. Search quality is measured separately by `ks eval` (below).
+
+**Validation gate.** Before anything is written, `ks card import` and `ks index rebuild` check every card with the `ks card validate` rules. Import reports invalid cards under `invalid` and writes nothing for them. Rebuild leaves excluded files out of the index and lists them under `excluded` (`path`, `kind`, `errors`), with a summary on stderr. An unreadable or unparsable file is excluded like any other bad card, so one broken file never stops the rest from being indexed and never makes search refuse. When two files carry the same card id, the first in sorted path order is served and the other is reported as a duplicate; search and `ks_get` apply the same rule. By default both commands exit 0 with exclusions; `--strict` turns any exclusion into exit 1, and `rebuild --strict` writes nothing to Redis.
+
+**Versioned build and atomic switch.** A rebuild never edits the index that serves. It writes a new RediSearch index `<prefix>idx:v2:<ms>-<rand>` over documents `<prefix>doc:v2:<same tag>:<id>` and registers the build in `<prefix>builds` before creating it, so a build that crashed half way can still be found and removed. It then checks that the new index holds as many documents as were written (and as many eligible ones), because the Query Engine silently leaves out a document it cannot index. Only then does it stage the new meta and `RENAME` it over `<prefix>meta` in one Lua step that runs only while the rebuild still holds `<prefix>rebuild-lock`. Searches read the meta to learn which build to query, so they move to the new index with no gap. The older builds are dropped after the switch. A rebuild that fails before the switch, including a failed count check, removes its own build and exits non-zero while the previous index keeps serving.
+
+```
+cards ──▶ validate ──▶ write idx:v2:T2 ──▶ count check ──▶ RENAME meta-next → meta ──▶ drop older builds
+        idx:v2:T1 keeps serving until the switch; a failure before it removes T2 and T1 goes on serving
+```
+
+**Schema check.** The meta records `schema_version` (2 in this release). `ks search` and `ks_get` refuse an index built for another version, such as one written by ks 0.3.0 (schema 1: one `<prefix>idx` over `<prefix>card:<id>`), and print the rebuild command. The first rebuild by the new version removes the old `<prefix>idx` and `<prefix>card:*` keys. API keys (`<prefix>auth:*`) and the application stream are not touched.
+
+**Measuring quality.** `ks eval --golden <file> --data <dir>` reads the same index and prints recall@k, MRR and nDCG@10 for each golden query and as a macro average, with the latency of the search call. `--baseline <report.json>` compares with an earlier `--format json` report and exits 1 when a macro metric fell by more than `--tolerance` (default 0.02). It refuses a baseline made for another engine, another `k`, or another golden file. The public sample's baseline is recall@10 0.950, MRR 0.933 and nDCG@10 0.938 over 40 queries, and the CI job `eval` rebuilds the sample index and runs this comparison on every push. See [docs/eval.md](docs/eval.md).
+
+## 11. Discovery
+
+`ks discover` decides what the collector should fetch next. Search covers what you have already collected; discovery covers the step before that.
+
+**Why it exists.** Collection is the bottleneck: a site allows only so many page loads a day, and processing can be scaled with money or quota while fetching cannot. So every page load is spent where a new, relevant article is most likely, and the person's time is the scarcest resource of all. A person is asked about only two things: what a topic covers, and the few candidates whose score is unclear. The selection itself needs no model, and every number is computed from the files, so a cycle can be replayed from them.
+
+```mermaid
+flowchart TB
+    T["Topic (you define it)<br/>keywords, half-life, weight"] --> CH["Channels<br/>queries to poll"]
+    CH --> PL["Plan: V_c per channel,<br/>spend the day's page budget"]
+    PL --> PO["Incremental poll<br/>read only what is new since the marker"]
+    PO --> HF["Hard filters<br/>duplicate, known, language, exclude words, age"]
+    HF --> SC["Score S = R · F · N · P"]
+    SC -->|"S ≥ τ_hi"| AC["Auto accept"]
+    SC -->|"S ≤ τ_lo"| RJ["Auto reject"]
+    SC -->|"between"| RV["Review band<br/>digest, capped per day"]
+    RV -->|"ks discover decide"| AC
+    AC --> Q["Priority queue<br/>π = w_t · S"]
+    Q --> CO["Collector (outside this repository)"]
+    CO -->|"fetch events"| PL
+    AC -.->|"audit samples move τ_hi"| SC
+```
+
+**Channels and scheduling.** A topic lists seed channels. Each channel keeps an arrival rate λ (new articles per hour), an accept rate a (a Beta posterior mean), and the pages one poll costs. One poll is worth `V_c = w_t · a_c · min(λ_c·Δt_c, L_c) / k_c`, with an urgency boost when the list nears the point where new articles scroll out, plus an exploration bonus so a new channel gets tried. A plan takes channels by `V_c` until the day's discovery budget is spent. `budget.pages_per_day` is 600 by default, and discovery's share of it is at most 60% and falls to 20% as the queue of accepted articles grows toward its target (200 by default). A poll stops at the marker (the last article seen), so it costs few pages.
+
+**Selection.** Hard filters drop known and duplicate articles and reject by language, exclude keywords and age, recording the reason. The score `S = R · F · N · P` multiplies four terms in [0, 1]:
+- R, relevance: BM25 of the listing (title, subtitle, tags, snippet) against the topic's core and adjacent keywords and the articles you accepted.
+- F, freshness: `2^(−age / half-life)`, with a 90-day half-life by default.
+- N, novelty: one minus the highest similarity to your existing cards, measured with the `ks search` engine itself, plus a bonus for a subtopic few accepted articles cover. Without a card index N is a constant and the reason says so.
+- P, source prior: the accept rate of the author and the publication, so a source you have never judged does not halve every score.
+
+At `S ≥ τ_hi` (0.55 by default) an article is accepted; at `S ≤ τ_lo` (0.15) it is rejected; between them it goes to the review band. The digest shows at most 10 review items a day, highest score first, and the rest wait for a later day instead of getting an automatic decision. You answer in one line: `ks discover decide --digest <id> "1,3 accept; rest reject"`.
+
+**Calibration.** The digest also shows a few randomly drawn auto decisions as audit samples. From your answers, `τ_hi` moves by one step (0.05) toward a precision target of 0.9 for auto-accepts, and every change is a row in `calibration.jsonl` with its evidence. `ks discover stats` reports yield per 100 pages, review share, auto-accept precision and pages per poll.
+
+**Queue and collector.** An accepted article enters `queue.jsonl` with priority `π = w_t · S`, so a high-scoring new article is collected before older, lower-scoring ones. The collector reads pending rows and writes `fetch-events.jsonl`; `ks` reads those events to update the queue state and channel statistics. This is the same boundary as section 9: the engine decides what to fetch, and a collector outside the repository fetches it. `ks research search --queue` still works as before.
+
+**Providers and files.** The built-in provider `google` runs a Google search through the browser daemon, limited to the last 7 days, and carries the terms-of-service notice in the README. Another source plugs in as an external program in `discovery.yaml`: an argv whose first element is an interpreter (never a script run through its shebang) that reads one JSON request on stdin and writes JSON lines on stdout. All state lives in one directory (`--dir`): `discovery.yaml` and `topics.yaml` are written by a person, and `channels.jsonl`, `candidates.jsonl`, `decisions.jsonl`, `queue.jsonl`, `digests.jsonl`, `calibration.jsonl` and `polls.jsonl` by `ks`. `ks discover init --dir <dir>` writes a commented `discovery.yaml` with every default and an example `topics.yaml`. Writes are ordered so that a cycle killed half way lists the same articles again and drops them as duplicates, and never skips one it did not record.
+
