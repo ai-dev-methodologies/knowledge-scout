@@ -52,8 +52,29 @@ impl Known {
 
 /// First path segments of list, search, account and navigation pages.
 const NON_ARTICLE_ROOTS: &[&str] = &[
-    "tag", "tags", "topic", "topics", "search", "m", "me", "about", "membership", "plans", "signin", "login", "signup",
-    "followers", "following", "lists", "list", "archive", "settings", "notifications", "explore", "hashtag", "category",
+    "tag",
+    "tags",
+    "topic",
+    "topics",
+    "search",
+    "m",
+    "me",
+    "about",
+    "membership",
+    "plans",
+    "signin",
+    "login",
+    "signup",
+    "followers",
+    "following",
+    "lists",
+    "list",
+    "archive",
+    "settings",
+    "notifications",
+    "explore",
+    "hashtag",
+    "category",
     "categories",
 ];
 /// Second segments under a Medium `@author` that are not a post.

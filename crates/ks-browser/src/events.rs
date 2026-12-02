@@ -21,16 +21,7 @@ pub enum Event {
 }
 
 impl Event {
-    pub const ALL: [Event; 8] = [
-        Event::AuthRequired,
-        Event::AuthExpired,
-        Event::Captcha,
-        Event::Consent,
-        Event::MfaPrompt,
-        Event::Blocked,
-        Event::EngineSwitch,
-        Event::DaemonReplace,
-    ];
+    pub const ALL: [Event; 8] = [Event::AuthRequired, Event::AuthExpired, Event::Captcha, Event::Consent, Event::MfaPrompt, Event::Blocked, Event::EngineSwitch, Event::DaemonReplace];
     pub fn as_str(self) -> &'static str {
         match self {
             Event::AuthRequired => "AUTH_REQUIRED",
@@ -241,11 +232,5 @@ pub fn notify(event: Event, profile: &str) {
     let msg = format!("{} on profile {profile}: run ks status", event.as_str());
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let script = format!("display notification \"{}\" with title \"knowledge-scout needs you\"", esc(&msg));
-    let _ = std::process::Command::new("/usr/bin/osascript")
-        .arg("-e")
-        .arg(script)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    let _ = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
 }

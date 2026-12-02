@@ -214,7 +214,11 @@ fn build(a: BuildArgs) -> Result<ExitCode> {
         let long = match &a.long_dir {
             Some(d) => {
                 let f = d.join(&topic).join(&card.id).join("summary.ko.md");
-                if f.exists() { Some(std::fs::read_to_string(&f).with_context(|| format!("{}: cannot read", f.display()))?) } else { None }
+                if f.exists() {
+                    Some(std::fs::read_to_string(&f).with_context(|| format!("{}: cannot read", f.display()))?)
+                } else {
+                    None
+                }
             }
             None => None,
         };

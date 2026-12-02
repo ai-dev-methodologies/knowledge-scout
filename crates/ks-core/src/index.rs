@@ -586,11 +586,7 @@ impl Index {
                 "redis: the card index was built without fingerprints or a build id (by an older `ks index rebuild`), so it cannot be checked against the vocab file and card files; run `{rebuild_hint}`"
             )));
         };
-        let changed: Vec<&str> = [("the vocab file", *vocab_fp != current.vocab_fp), ("the card files", *cards_fp != current.cards_fp)]
-            .into_iter()
-            .filter(|(_, c)| *c)
-            .map(|(what, _)| what)
-            .collect();
+        let changed: Vec<&str> = [("the vocab file", *vocab_fp != current.vocab_fp), ("the card files", *cards_fp != current.cards_fp)].into_iter().filter(|(_, c)| *c).map(|(what, _)| what).collect();
         if changed.is_empty() {
             return Ok(Checked(meta));
         }

@@ -18,8 +18,14 @@ fn base(id: &str) -> Card {
     c.limits = "한계 설명 한 줄입니다 열 자 이상.".into();
     c
 }
-fn kw(mut c: Card, t: &[&str]) -> Card { c.tech_keywords = t.iter().map(|s| s.to_string()).collect(); c }
-fn title(mut c: Card, t: &str) -> Card { c.title = Some(t.into()); c }
+fn kw(mut c: Card, t: &[&str]) -> Card {
+    c.tech_keywords = t.iter().map(|s| s.to_string()).collect();
+    c
+}
+fn title(mut c: Card, t: &str) -> Card {
+    c.title = Some(t.into());
+    c
+}
 const VOCAB_JSON: &str = r#"{"version":1,"terms":[
       {"term":"redis","facet":"entity","aliases":["redis-stack"]},
       {"term":"ttl","facet":"technique","aliases":[]},
@@ -110,10 +116,7 @@ fn terms(text: &[&str], canon: &[&str]) -> QueryTerms {
 
 #[test]
 fn candidate_query_is_a_superset_filter_over_tags_and_text_pieces() {
-    assert_eq!(
-        candidate_query(&terms(&["rate-limit"], &["redis", "a-b"])).unwrap(),
-        r"@eligible:{1} (@terms:{redis|a\-b} | @title|summary|problems|limits|elements:(*rate* *limit*))"
-    );
+    assert_eq!(candidate_query(&terms(&["rate-limit"], &["redis", "a-b"])).unwrap(), r"@eligible:{1} (@terms:{redis|a\-b} | @title|summary|problems|limits|elements:(*rate* *limit*))");
     assert_eq!(candidate_query(&terms(&[], &["redis"])).unwrap(), "@eligible:{1} (@terms:{redis})");
     assert_eq!(candidate_query(&terms(&["한국어"], &[])).unwrap(), "@eligible:{1} (@title|summary|problems|limits|elements:(*한국어*))");
     // a text term with no usable piece (one character) can match anywhere: fetch every eligible card
@@ -137,7 +140,12 @@ static N: AtomicUsize = AtomicUsize::new(0);
 // Redis tests in this binary run one at a time: one of them misconfigures the server for a moment.
 static REDIS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-struct Env { url: String, prefix: String, tmp: PathBuf, _serial: std::sync::MutexGuard<'static, ()> }
+struct Env {
+    url: String,
+    prefix: String,
+    tmp: PathBuf,
+    _serial: std::sync::MutexGuard<'static, ()>,
+}
 impl Env {
     fn new() -> Option<Env> {
         let url = ks_core::testkit::test_redis_url()?;
@@ -148,8 +156,12 @@ impl Env {
         let _serial = REDIS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         Some(Env { url, prefix: format!("kstest-{}-{n}:", std::process::id()), tmp, _serial })
     }
-    fn index(&self) -> Index { Index::connect(&self.url, &self.prefix).expect("connect to test redis") }
-    fn raw(&self) -> redis::Connection { redis::Client::open(self.url.as_str()).unwrap().get_connection().unwrap() }
+    fn index(&self) -> Index {
+        Index::connect(&self.url, &self.prefix).expect("connect to test redis")
+    }
+    fn raw(&self) -> redis::Connection {
+        redis::Client::open(self.url.as_str()).unwrap().get_connection().unwrap()
+    }
 }
 impl Drop for Env {
     fn drop(&mut self) {
@@ -269,7 +281,11 @@ fn record_validates_and_dump_appends_without_touching_existing_lines() {
     let Some(env) = Env::new() else { return };
     let mut idx = env.index();
     let app = |task: &str, verdict: &str, outcome: Option<&str>| Application {
-        task: task.into(), card: "0123456789abcdef".into(), verdict: verdict.into(), reason: "same problem, 한글 이유".into(), outcome: outcome.map(String::from),
+        task: task.into(),
+        card: "0123456789abcdef".into(),
+        verdict: verdict.into(),
+        reason: "same problem, 한글 이유".into(),
+        outcome: outcome.map(String::from),
     };
     for bad in [app("", "A", None), app("t", "Z", None), app("t", "A", Some("maybe"))] {
         assert!(idx.record(&bad).is_err(), "{bad:?}");
@@ -324,7 +340,9 @@ fn search_refuses_unsafe_query_engine_settings_and_never_changes_them() {
     // put the server setting back whatever happens
     struct Restore(redis::Connection, String);
     impl Drop for Restore {
-        fn drop(&mut self) { let _ = redis::cmd("CONFIG").arg("SET").arg("search-timeout").arg(&self.1).query::<()>(&mut self.0); }
+        fn drop(&mut self) {
+            let _ = redis::cmd("CONFIG").arg("SET").arg("search-timeout").arg(&self.1).query::<()>(&mut self.0);
+        }
     }
     let _restore = Restore(env.raw(), config_get(&mut con, "search-timeout"));
     let mut idx = env.index();
@@ -403,12 +421,7 @@ fn redis_document_frequency_follows_the_current_vocabulary_not_the_stored_terms(
     let mut idx = env.index();
     // k-x1 STORES kafka but its keywords no longer resolve to it: the file backend does not count it as kafka.
     // Counting stored terms would make kafka as common as flink and put the tie-break on card_key instead.
-    let all = vec![
-        drifted("x1", &["unrelated"], &["kafka"]),
-        drifted("y2", &["kafka"], &["kafka"]),
-        drifted("x3", &["flink"], &["flink"]),
-        drifted("x4", &["flink"], &["flink"]),
-    ];
+    let all = vec![drifted("x1", &["unrelated"], &["kafka"]), drifted("y2", &["kafka"], &["kafka"]), drifted("x3", &["flink"], &["flink"]), drifted("x4", &["flink"], &["flink"])];
     let qs = vec![q("Q", "x", Some(&["kafka", "flink"]))];
     idx.rebuild(&all, &vocab(), None).unwrap();
     let want = assert_redis_equals_file(&mut idx, &all, &qs);
@@ -430,7 +443,9 @@ impl Scratch {
     }
 }
 impl Drop for Scratch {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn write_card(cards_dir: &std::path::Path, c: &Card) -> PathBuf {
@@ -597,7 +612,11 @@ fn search_is_refused_for_an_index_without_fingerprints_and_for_a_missing_index()
 /// through it fails at that step the way a real server error would. No @dangerous or @admin command, except
 /// FT.DROPINDEX (in @dangerous, and a step of every rebuild). Removed again on drop; a test run that is killed
 /// (SIGKILL) never drops it, so a `kstest-*user` can be left behind: remove it with `ACL DELUSER`.
-struct RefusingUser { url: String, name: String, admin: redis::Connection }
+struct RefusingUser {
+    url: String,
+    name: String,
+    admin: redis::Connection,
+}
 impl RefusingUser {
     fn new(env: &Env, refused: &str) -> RefusingUser {
         let name = format!("{}user", env.prefix.trim_end_matches(':'));
@@ -605,9 +624,20 @@ impl RefusingUser {
         fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).unwrap();
         let pw = hex::encode(b);
         let mut admin = env.raw();
-        redis::cmd("ACL").arg("SETUSER").arg(&name).arg("reset").arg("on").arg(format!(">{pw}")).arg(format!("~{}*", env.prefix))
-            .arg("+@all").arg("-@dangerous").arg("-@admin").arg("+ft.dropindex").arg(format!("-{refused}"))
-            .query::<()>(&mut admin).unwrap();
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg(&name)
+            .arg("reset")
+            .arg("on")
+            .arg(format!(">{pw}"))
+            .arg(format!("~{}*", env.prefix))
+            .arg("+@all")
+            .arg("-@dangerous")
+            .arg("-@admin")
+            .arg("+ft.dropindex")
+            .arg(format!("-{refused}"))
+            .query::<()>(&mut admin)
+            .unwrap();
         let mut u = url::Url::parse(&env.url).unwrap();
         u.set_username(&name).unwrap();
         u.set_password(Some(&pw)).unwrap();
@@ -615,7 +645,9 @@ impl RefusingUser {
     }
 }
 impl Drop for RefusingUser {
-    fn drop(&mut self) { let _ = redis::cmd("ACL").arg("DELUSER").arg(&self.name).query::<()>(&mut self.admin); }
+    fn drop(&mut self) {
+        let _ = redis::cmd("ACL").arg("DELUSER").arg(&self.name).query::<()>(&mut self.admin);
+    }
 }
 
 fn rebuild_through(url: &str, prefix: &str, vocab_file: &std::path::Path, cards_dir: &std::path::Path) -> ks_core::Result<ks_core::index::RebuildReport> {
@@ -709,7 +741,20 @@ fn a_rebuild_replaces_an_index_in_the_old_layout() {
     let mut con = env.raw();
     // what ks 0.3.0 left: one index named <prefix>idx over <prefix>card:<id>, and a schema 1 meta
     let (legacy, legacy_doc) = (format!("{}idx", env.prefix), format!("{}card:0123456789abcdef", env.prefix));
-    redis::cmd("FT.CREATE").arg(&legacy).arg("ON").arg("JSON").arg("PREFIX").arg(1).arg(format!("{}card:", env.prefix)).arg("SCHEMA").arg("$.id").arg("AS").arg("id").arg("TAG").query::<()>(&mut con).unwrap();
+    redis::cmd("FT.CREATE")
+        .arg(&legacy)
+        .arg("ON")
+        .arg("JSON")
+        .arg("PREFIX")
+        .arg(1)
+        .arg(format!("{}card:", env.prefix))
+        .arg("SCHEMA")
+        .arg("$.id")
+        .arg("AS")
+        .arg("id")
+        .arg("TAG")
+        .query::<()>(&mut con)
+        .unwrap();
     redis::cmd("JSON.SET").arg(&legacy_doc).arg("$").arg(r#"{"id":"0123456789abcdef"}"#).query::<()>(&mut con).unwrap();
     redis::cmd("HSET").arg(format!("{}meta", env.prefix)).arg("schema_version").arg("1").arg("build_id").arg("x").arg("vocab_fp").arg("v").arg("cards_fp").arg("c").query::<()>(&mut con).unwrap();
     let e = stale(&mut idx, &vocab_file, &dir).unwrap_err();

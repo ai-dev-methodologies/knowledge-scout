@@ -103,9 +103,7 @@ enum KeyCmd {
     /// List the keys' metadata (never a key or its hash)
     List,
     /// Revoke a key by its id; refused from the next request on
-    Revoke {
-        id: String,
-    },
+    Revoke { id: String },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -352,10 +350,8 @@ fn import(a: ImportArgs) -> Result<ExitCode> {
         ScopeArg::Team => Scope::Team,
         ScopeArg::Public => Scope::Public,
     };
-    let mut files: Vec<PathBuf> = fs::read_dir(&a.jsonl_dir)
-        .with_context(|| format!("{}: cannot read directory", a.jsonl_dir.display()))?
-        .map(|e| e.map(|e| e.path()))
-        .collect::<std::io::Result<_>>()?;
+    let mut files: Vec<PathBuf> =
+        fs::read_dir(&a.jsonl_dir).with_context(|| format!("{}: cannot read directory", a.jsonl_dir.display()))?.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?;
     files.retain(|p| p.is_file() && p.extension().is_some_and(|x| x == "jsonl") && p.file_name().is_some_and(|n| n != "rejects.jsonl"));
     files.sort();
 

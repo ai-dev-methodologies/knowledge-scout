@@ -238,9 +238,7 @@ impl DiscoveryConfig {
                         return Err(at("exec must start with an interpreter or a binary"));
                     }
                     if looks_like_script(first) {
-                        return Err(at(&format!(
-                            "exec[0] {first:?} is a script, which would run through its shebang; start exec with its interpreter, e.g. [python3, {first}]"
-                        )));
+                        return Err(at(&format!("exec[0] {first:?} is a script, which would run through its shebang; start exec with its interpreter, e.g. [python3, {first}]")));
                     }
                 }
                 (None, Some(b)) if b == "google" => {}
@@ -263,14 +261,20 @@ impl DiscoveryConfig {
         check(s.tau_step > 0.0 && s.precision_target > 0.0 && s.precision_target <= 1.0, "selection: tau_step must be > 0 and precision_target in (0, 1]")?;
         check(s.bm25_saturation > 0.0 && s.bm25_k1 >= 0.0 && (0.0..=1.0).contains(&s.bm25_b), "selection: need bm25_saturation > 0, bm25_k1 ≥ 0, 0 ≤ bm25_b ≤ 1")?;
         let unit = [s.novelty_neutral, s.gap_bonus];
-        check(unit.iter().all(|x| (0.0..=1.0).contains(x)) && s.exemplar_weight >= 0.0 && s.unknown_age_days >= 0.0, "selection: novelty_neutral and gap_bonus must be in [0, 1], exemplar_weight and unknown_age_days ≥ 0")?;
+        check(
+            unit.iter().all(|x| (0.0..=1.0).contains(x)) && s.exemplar_weight >= 0.0 && s.unknown_age_days >= 0.0,
+            "selection: novelty_neutral and gap_bonus must be in [0, 1], exemplar_weight and unknown_age_days ≥ 0",
+        )?;
         let b = &self.budget;
         check(0.0 <= b.discovery_share_min && b.discovery_share_min <= b.discovery_share_max && b.discovery_share_max <= 1.0, "budget: need 0 ≤ discovery_share_min ≤ discovery_share_max ≤ 1")?;
         check(b.queue_target >= 1, "budget: queue_target must be at least 1")?;
         let c = &self.scheduler;
         check(c.ewma_alpha > 0.0 && c.ewma_alpha <= 1.0, "scheduler: ewma_alpha must be in (0, 1]")?;
         check(c.prior_alpha > 0.0 && c.prior_beta > 0.0 && c.initial_window_hours > 0.0, "scheduler: prior_alpha, prior_beta and initial_window_hours must be > 0")?;
-        check(c.max_pages_per_poll >= 1 && c.urgency_ratio > 0.0 && c.urgency_boost >= 1.0 && c.ucb_beta >= 0.0, "scheduler: need max_pages_per_poll ≥ 1, urgency_ratio > 0, urgency_boost ≥ 1, ucb_beta ≥ 0")?;
+        check(
+            c.max_pages_per_poll >= 1 && c.urgency_ratio > 0.0 && c.urgency_boost >= 1.0 && c.ucb_beta >= 0.0,
+            "scheduler: need max_pages_per_poll ≥ 1, urgency_ratio > 0, urgency_boost ≥ 1, ucb_beta ≥ 0",
+        )?;
         Ok(())
     }
 

@@ -79,9 +79,7 @@ fn sanitize_lone_surrogates(msg: &str) -> Option<String> {
 
         let is_high = (HIGH_START..LOW_START).contains(&unit);
         let is_low = (LOW_START..SURROGATE_END).contains(&unit);
-        let paired = is_high
-            && read_escape(bytes, i + ESCAPE_LEN)
-                .is_some_and(|next| (LOW_START..SURROGATE_END).contains(&next));
+        let paired = is_high && read_escape(bytes, i + ESCAPE_LEN).is_some_and(|next| (LOW_START..SURROGATE_END).contains(&next));
 
         if paired {
             i += ESCAPE_LEN * 2;
@@ -183,14 +181,7 @@ impl CdpClient {
             pending_clone.lock().await.clear();
         });
 
-        Ok(Self {
-            ws_tx,
-            closed,
-            next_id: AtomicU64::new(1),
-            pending,
-            event_tx,
-            reader_handle: Mutex::new(Some(reader_handle)),
-        })
+        Ok(Self { ws_tx, closed, next_id: AtomicU64::new(1), pending, event_tx, reader_handle: Mutex::new(Some(reader_handle)) })
     }
 
     fn ensure_open(&self) -> Result<(), String> {
@@ -219,32 +210,17 @@ impl CdpClient {
         self.pending.lock().await.clear();
     }
 
-    pub async fn send_command(
-        &self,
-        method: &str,
-        params: Option<Value>,
-        session_id: Option<&str>,
-    ) -> Result<Value, String> {
+    pub async fn send_command(&self, method: &str, params: Option<Value>, session_id: Option<&str>) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
 
-        let cmd = CdpCommand {
-            id,
-            method: method.to_string(),
-            params,
-            session_id: session_id.filter(|s| !s.is_empty()).map(|s| s.to_string()),
-        };
+        let cmd = CdpCommand { id, method: method.to_string(), params, session_id: session_id.filter(|s| !s.is_empty()).map(|s| s.to_string()) };
 
-        let json = serde_json::to_string(&cmd)
-            .map_err(|e| format!("Failed to serialize CDP command: {}", e))?;
+        let json = serde_json::to_string(&cmd).map_err(|e| format!("Failed to serialize CDP command: {}", e))?;
 
         let (tx, rx) = oneshot::channel();
 
         // Cleans up the pending entry if this future is cancelled mid-await.
-        let mut guard = PendingGuard {
-            pending: self.pending.clone(),
-            id,
-            done: false,
-        };
+        let mut guard = PendingGuard { pending: self.pending.clone(), id, done: false };
 
         {
             let mut ws_tx = self.ws_tx.lock().await;
@@ -288,18 +264,11 @@ impl CdpClient {
         self.event_tx.subscribe()
     }
 
-    pub async fn send_command_typed<R: serde::de::DeserializeOwned>(
-        &self,
-        method: &str,
-        params: Value,
-        session_id: Option<&str>,
-    ) -> Result<R, String> {
+    pub async fn send_command_typed<R: serde::de::DeserializeOwned>(&self, method: &str, params: Value, session_id: Option<&str>) -> Result<R, String> {
         let result = self.send_command(method, Some(params), session_id).await?;
-        serde_json::from_value(result)
-            .map_err(|e| format!("Failed to deserialize CDP response for {}: {}", method, e))
+        serde_json::from_value(result).map_err(|e| format!("Failed to deserialize CDP response for {}: {}", method, e))
     }
 }
-
 
 /// Route one CDP message to the command waiting for it, or to the event broadcast.
 async fn dispatch_message(msg: &str, pending: &PendingMap, event_tx: &broadcast::Sender<CdpEvent>) {
@@ -317,11 +286,7 @@ async fn dispatch_message(msg: &str, pending: &PendingMap, event_tx: &broadcast:
                             let _ = tx.send(CdpMessage {
                                 id: Some(id),
                                 result: None,
-                                error: Some(CdpError {
-                                    code: None,
-                                    message: format!("Malformed CDP response: {}", error),
-                                    data: None,
-                                }),
+                                error: Some(CdpError { code: None, message: format!("Malformed CDP response: {}", error), data: None }),
                                 method: None,
                                 params: None,
                                 session_id: None,
@@ -341,11 +306,7 @@ async fn dispatch_message(msg: &str, pending: &PendingMap, event_tx: &broadcast:
         }
     } else if let Some(ref method) = parsed.method {
         // Event
-        let _ = event_tx.send(CdpEvent {
-            method: method.clone(),
-            params: parsed.params.clone().unwrap_or(Value::Null),
-            session_id: parsed.session_id.clone(),
-        });
+        let _ = event_tx.send(CdpEvent { method: method.clone(), params: parsed.params.clone().unwrap_or(Value::Null), session_id: parsed.session_id.clone() });
     }
 }
 
@@ -369,14 +330,8 @@ mod tests {
 
     #[test]
     fn extracts_only_positive_top_level_command_ids() {
-        assert_eq!(
-            extract_command_id(r#"{"id":7,"result":{"value":"\ud800"}}"#),
-            Some(7)
-        );
-        assert_eq!(
-            extract_command_id(r#"{"result":{"id":42,"value":"\ud800"}}"#),
-            None
-        );
+        assert_eq!(extract_command_id(r#"{"id":7,"result":{"value":"\ud800"}}"#), Some(7));
+        assert_eq!(extract_command_id(r#"{"result":{"id":42,"value":"\ud800"}}"#), None);
         assert_eq!(extract_command_id(r#"{"id":0,"result":{}}"#), None);
     }
 }

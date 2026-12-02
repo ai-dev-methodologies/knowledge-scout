@@ -21,10 +21,14 @@ impl Home {
         let _ = std::fs::remove_dir_all(&p);
         Home(p)
     }
-    fn paths(&self) -> Paths { Paths::new(&self.0) }
+    fn paths(&self) -> Paths {
+        Paths::new(&self.0)
+    }
 }
 impl Drop for Home {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn start(home: &Home, idle: Duration) -> JoinHandle<Result<(), String>> {
@@ -85,9 +89,13 @@ fn files_have_private_permissions_and_status_files_are_written() {
     }
 }
 
-trait SocketLike { fn is_socket_like(&self) -> bool; }
+trait SocketLike {
+    fn is_socket_like(&self) -> bool;
+}
 impl SocketLike for std::fs::FileType {
-    fn is_socket_like(&self) -> bool { std::os::unix::fs::FileTypeExt::is_socket(self) }
+    fn is_socket_like(&self) -> bool {
+        std::os::unix::fs::FileTypeExt::is_socket(self)
+    }
 }
 
 #[test]

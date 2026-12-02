@@ -226,7 +226,16 @@ pub fn missing_seed_channels(st: &State) -> Vec<ChannelRow> {
         for s in &t.channels {
             let id = channel_id(&t.id, &s.kind, &s.arg);
             if !st.channels.contains_key(&id) && !out.iter().any(|c| c.id == id) {
-                out.push(ChannelRow { id, topic: t.id.clone(), kind: s.kind.clone(), arg: s.arg.clone(), origin: Origin::Seed, status: ChannelStatus::Active, pages_per_poll: 1.0, ..ChannelRow::default() });
+                out.push(ChannelRow {
+                    id,
+                    topic: t.id.clone(),
+                    kind: s.kind.clone(),
+                    arg: s.arg.clone(),
+                    origin: Origin::Seed,
+                    status: ChannelStatus::Active,
+                    pages_per_poll: 1.0,
+                    ..ChannelRow::default()
+                });
             }
         }
     }
@@ -254,7 +263,11 @@ pub fn recount(st: &State) -> Vec<ChannelRow> {
         let Some(d) = fin.get(c.id.as_str()) else { continue };
         for ch in &c.channels {
             let e = counts.entry(ch).or_default();
-            if *d == Decision::Accept { e.0 += 1 } else { e.1 += 1 }
+            if *d == Decision::Accept {
+                e.0 += 1
+            } else {
+                e.1 += 1
+            }
         }
     }
     st.channels

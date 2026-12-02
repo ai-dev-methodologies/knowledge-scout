@@ -69,7 +69,11 @@ pub fn parse_ts(s: &str) -> Option<Ts> {
                     return None;
                 }
                 let o = oh * HOUR + om * 60;
-                if &rest[..1] == "+" { o } else { -o }
+                if &rest[..1] == "+" {
+                    o
+                } else {
+                    -o
+                }
             }
             _ => return None,
         };

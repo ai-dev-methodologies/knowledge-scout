@@ -95,8 +95,11 @@ fn linear(v: &Value, col: &HashMap<&str, usize>, computed: &std::collections::Ha
     if v.get("kind").and_then(Value::as_str) != Some("linear") {
         return Err(bad("only linear models are supported"));
     }
-    let arr = |k: &str| -> Result<Vec<f64>> { v.get(k).and_then(Value::as_array).ok_or_else(|| bad(&format!("model without {k}")))?.iter().map(|x| x.as_f64().ok_or_else(|| bad(&format!("{k}: not a number")))).collect() };
-    let names: Vec<&str> = v.get("names").and_then(Value::as_array).ok_or_else(|| bad("model without names"))?.iter().map(|x| x.as_str().ok_or_else(|| bad("names: not a string"))).collect::<Result<_>>()?;
+    let arr = |k: &str| -> Result<Vec<f64>> {
+        v.get(k).and_then(Value::as_array).ok_or_else(|| bad(&format!("model without {k}")))?.iter().map(|x| x.as_f64().ok_or_else(|| bad(&format!("{k}: not a number")))).collect()
+    };
+    let names: Vec<&str> =
+        v.get("names").and_then(Value::as_array).ok_or_else(|| bad("model without names"))?.iter().map(|x| x.as_str().ok_or_else(|| bad("names: not a string"))).collect::<Result<_>>()?;
     let (mean, std, w) = (arr("mean")?, arr("std")?, arr("w")?);
     if mean.len() != names.len() || std.len() != names.len() || w.len() != names.len() {
         return Err(bad("names, mean, std and w differ in length"));
@@ -181,7 +184,8 @@ impl Model {
         if v.get("recipe").and_then(Value::as_str) != Some(RECIPE) {
             return Err(bad(&format!("recipe must be {RECIPE}")));
         }
-        let feats: Vec<&str> = v.get("features").and_then(Value::as_array).ok_or_else(|| bad("no features"))?.iter().map(|x| x.as_str().ok_or_else(|| bad("features: not a string"))).collect::<Result<_>>()?;
+        let feats: Vec<&str> =
+            v.get("features").and_then(Value::as_array).ok_or_else(|| bad("no features"))?.iter().map(|x| x.as_str().ok_or_else(|| bad("features: not a string"))).collect::<Result<_>>()?;
         if feats != FEATURES || v.get("lexical_features").and_then(Value::as_u64) != Some(LEXICAL as u64) {
             return Err(bad("the feature order differs from this engine's"));
         }
@@ -207,9 +211,20 @@ impl Model {
         for p in probes {
             let text = p.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| bad("a probe without text"))?;
             let strs = |k: &str| -> Result<Vec<String>> {
-                p.get(k).and_then(Value::as_array).ok_or_else(|| bad(&format!("probe {text:?} has no {k}")))?.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| bad(&format!("probe {text:?}: {k} holds a non-string")))).collect()
+                p.get(k)
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| bad(&format!("probe {text:?} has no {k}")))?
+                    .iter()
+                    .map(|x| x.as_str().map(str::to_string).ok_or_else(|| bad(&format!("probe {text:?}: {k} holds a non-string"))))
+                    .collect()
             };
-            let hashes: Vec<u64> = p.get("hashes").and_then(Value::as_array).ok_or_else(|| bad(&format!("probe {text:?} has no hashes")))?.iter().map(|x| x.as_u64().ok_or_else(|| bad(&format!("probe {text:?}: hashes holds a non-integer")))).collect::<Result<_>>()?;
+            let hashes: Vec<u64> = p
+                .get("hashes")
+                .and_then(Value::as_array)
+                .ok_or_else(|| bad(&format!("probe {text:?} has no hashes")))?
+                .iter()
+                .map(|x| x.as_u64().ok_or_else(|| bad(&format!("probe {text:?}: hashes holds a non-integer"))))
+                .collect::<Result<_>>()?;
             let toks = tokenize(text, false, false);
             if toks != strs("tokens")? || tokenize(text, true, true) != strs("tokens_tri_pair")? || toks.iter().map(|t| fnv1a32(t) as u64).collect::<Vec<_>>() != hashes {
                 return Err(bad(&format!("the analyzer disagrees with the model file's probe {text:?}")));
@@ -249,15 +264,7 @@ impl Model {
         if v.get("vectors").and_then(|x| x.get("dim")).and_then(Value::as_u64) != Some(DIM as u64) {
             return Err(bad(&format!("vectors.dim must be {DIM}")));
         }
-        Ok(Model {
-            id: v.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
-            sha256: hex::encode(Sha256::digest(text.as_bytes())),
-            shipped,
-            folds,
-            fold_of,
-            switch,
-            text: text.to_string(),
-        })
+        Ok(Model { id: v.get("id").and_then(Value::as_str).unwrap_or("").to_string(), sha256: hex::encode(Sha256::digest(text.as_bytes())), shipped, folds, fold_of, switch, text: text.to_string() })
     }
 
     /// The rankers of a query: the shipped ones, or in the out-of-fold view (`cv`) the fold rankers trained without the

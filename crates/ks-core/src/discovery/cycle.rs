@@ -6,7 +6,7 @@
 use super::calibrate;
 use super::clock::Ts;
 use super::novelty::Novelty;
-use super::provider::{PollRequest, Provider, ChannelRef, Stop};
+use super::provider::{ChannelRef, PollRequest, Provider, Stop};
 use super::schedule::{self, after_poll, plan, truncate_at_marker, PollOutcome};
 use super::select::{select, Incoming};
 use super::store::{append_jsonl, latest_by_id, Band, CalibrationRow, ChannelRow, Dir, FetchKind, Lock, PollRow, QueueRow, QueueState, State};
@@ -195,7 +195,16 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
             }
             None => ("ok".to_string(), res.end.as_ref().and_then(|e| e.detail.clone()).filter(|d| !d.is_empty())),
         };
-        pending.push(Pending { provider: name, items: kept.len() as u64, pages_used, marker: if res.stop.is_none() { res.end.and_then(|e| e.marker) } else { None }, reached_marker, status, detail, channel: ch.clone() });
+        pending.push(Pending {
+            provider: name,
+            items: kept.len() as u64,
+            pages_used,
+            marker: if res.stop.is_none() { res.end.and_then(|e| e.marker) } else { None },
+            reached_marker,
+            status,
+            detail,
+            channel: ch.clone(),
+        });
         incoming.extend(kept.into_iter().map(|item| Incoming { channel: ch.id.clone(), topic: ch.topic.clone(), item }));
     }
 
@@ -225,12 +234,24 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
         let ok = pd.status == "ok";
         let next = after_poll(&pd.channel, &PollOutcome { items: pd.items, new_items, pages_used: pd.pages_used, marker: pd.marker, ok }, now, &cfg);
         st.channels.insert(next.id.clone(), next);
-        polls.push(PollRow { poll_id: poll_id.clone(), at: super::clock::format_ts(now), channel: pd.channel.id.clone(), provider: pd.provider.clone(), status: pd.status.clone(), pages_used: pd.pages_used, items: pd.items, new_items, reached_marker: pd.reached_marker, detail: pd.detail });
+        polls.push(PollRow {
+            poll_id: poll_id.clone(),
+            at: super::clock::format_ts(now),
+            channel: pd.channel.id.clone(),
+            provider: pd.provider.clone(),
+            status: pd.status.clone(),
+            pages_used: pd.pages_used,
+            items: pd.items,
+            new_items,
+            reached_marker: pd.reached_marker,
+            detail: pd.detail,
+        });
         report.polled.push(Polled { channel: pd.channel.id, provider: pd.provider, status: pd.status, items: pd.items, new_items, pages_used: pd.pages_used, reached_marker: pd.reached_marker });
     }
     // the polled channels with their new counts, in one row each
     let recounted: BTreeMap<String, ChannelRow> = schedule::recount(&st).into_iter().map(|c| (c.id.clone(), c)).collect();
-    let touched: Vec<ChannelRow> = st.channels.values().filter(|c| recounted.contains_key(&c.id) || polls.iter().any(|p| p.channel == c.id)).map(|c| recounted.get(&c.id).cloned().unwrap_or_else(|| c.clone())).collect();
+    let touched: Vec<ChannelRow> =
+        st.channels.values().filter(|c| recounted.contains_key(&c.id) || polls.iter().any(|p| p.channel == c.id)).map(|c| recounted.get(&c.id).cloned().unwrap_or_else(|| c.clone())).collect();
     put_channels(dir, &mut st, touched)?;
     append_jsonl(&dir.polls(), &polls)?;
 

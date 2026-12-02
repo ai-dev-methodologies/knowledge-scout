@@ -232,7 +232,12 @@ impl Switch {
             }
             Mode::On => {
                 let rx = self.call(text, self.on_timeout);
-                Begin { want_vectors: true, pending: Pending::Call { rx, limit: self.on_timeout, t0: Instant::now(), strict: true, dim: self.dim }, state: self.state.clone(), clock: self.clock.clone() }
+                Begin {
+                    want_vectors: true,
+                    pending: Pending::Call { rx, limit: self.on_timeout, t0: Instant::now(), strict: true, dim: self.dim },
+                    state: self.state.clone(),
+                    clock: self.clock.clone(),
+                }
             }
             Mode::Auto => {
                 let mut st = self.state.lock().unwrap();

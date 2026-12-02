@@ -14,9 +14,5 @@ fn ci_runs_redis_and_browser_tests() {
     if std::env::var("KS_TEST_BROWSER").ok().as_deref() != Some("1") {
         missing.push("KS_TEST_BROWSER=1");
     }
-    assert!(
-        missing.is_empty(),
-        "CI would pass without running the Redis/browser tests; missing: {}",
-        missing.join(", ")
-    );
+    assert!(missing.is_empty(), "CI would pass without running the Redis/browser tests; missing: {}", missing.join(", "));
 }

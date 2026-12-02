@@ -14,10 +14,14 @@ impl Tmp {
         fs::create_dir_all(&p).unwrap();
         Tmp(p)
     }
-    fn join(&self, s: &str) -> PathBuf { self.0.join(s) }
+    fn join(&self, s: &str) -> PathBuf {
+        self.0.join(s)
+    }
 }
 impl Drop for Tmp {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn ks(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
@@ -26,15 +30,25 @@ fn ks(args: &[&dyn AsRef<std::ffi::OsStr>]) -> Output {
 /// Run `ks` with a Redis environment of the test's choosing: nothing is inherited from the developer's shell.
 fn ks_env(args: &[&dyn AsRef<std::ffi::OsStr>], env: &[(&str, &str)]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_ks"));
-    for a in args { c.arg(a.as_ref()); }
-    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] { c.env_remove(k); }
+    for a in args {
+        c.arg(a.as_ref());
+    }
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+        c.env_remove(k);
+    }
     // Default to a dead port so a test that forgets its env can never reach whatever else listens on 6379.
     c.env("KS_REDIS_URL", "redis://127.0.0.1:1");
-    for (k, v) in env { c.env(k, v); }
+    for (k, v) in env {
+        c.env(k, v);
+    }
     c.output().unwrap()
 }
-fn out(o: &Output) -> String { String::from_utf8_lossy(&o.stdout).into_owned() }
-fn err(o: &Output) -> String { String::from_utf8_lossy(&o.stderr).into_owned() }
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
 
 fn kit_card(id: &str, tier: &str, title: &str, tech: &[&str]) -> Value {
     json!({
@@ -55,16 +69,24 @@ const VOCAB: &str = r#"{"version":1,"terms":[
  {"term":"ttl","facet":"technique","aliases":[]},
  {"term":"kafka","facet":"entity","aliases":[]},{"term":"flink","facet":"entity","aliases":[]},{"term":"spark","facet":"entity","aliases":[]}]}"#;
 
-struct Fixture { t: Tmp, kit: PathBuf, vocab: PathBuf, data: PathBuf }
+struct Fixture {
+    t: Tmp,
+    kit: PathBuf,
+    vocab: PathBuf,
+    data: PathBuf,
+}
 fn fixture() -> Fixture {
     let t = Tmp::new();
     let kit = t.join("kit");
     fs::create_dir_all(&kit).unwrap();
-    write_jsonl(&kit.join("topic-a.jsonl"), &[
-        kit_card("a", "L1", "Session store notes", &["redis", "ttl", "kafka"]),
-        kit_card("b", "L1", "Agent notes", &["redis-stack", "flink", "spark"]),
-        kit_card("l0", "L0", "Redis TTL L0 only", &["redis", "ttl", "kafka"]),
-    ]);
+    write_jsonl(
+        &kit.join("topic-a.jsonl"),
+        &[
+            kit_card("a", "L1", "Session store notes", &["redis", "ttl", "kafka"]),
+            kit_card("b", "L1", "Agent notes", &["redis-stack", "flink", "spark"]),
+            kit_card("l0", "L0", "Redis TTL L0 only", &["redis", "ttl", "kafka"]),
+        ],
+    );
     let mut other = kit_card("c", "L1", "Grading notes", &["ttl", "kafka", "spark"]);
     other["topic"] = json!("topic-b");
     write_jsonl(&kit.join("topic-b.jsonl"), &[other]);
@@ -78,7 +100,9 @@ fn fixture() -> Fixture {
 fn import(f: &Fixture, extra: &[&str]) -> Output {
     let cards = f.data.join("cards");
     let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"card", &"import", &"--jsonl-dir", &f.kit, &"--vocab", &f.vocab, &"--out", &cards];
-    for e in extra { args.push(e); }
+    for e in extra {
+        args.push(e);
+    }
     ks(&args)
 }
 fn md_files(dir: &Path) -> Vec<String> {
@@ -197,7 +221,9 @@ fn search_with(f: &Fixture, qs: Value, backend: &str, env: &[(&str, &str)], extr
     fs::write(&q, qs.to_string()).unwrap();
     let res = f.t.join("res").join(format!("cand-{backend}.json"));
     let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"search", &"--data", &f.data, &"--vocab", &f.vocab, &"--queries", &q, &"--out", &res, &"--backend", &backend];
-    for e in extra { args.push(e); }
+    for e in extra {
+        args.push(e);
+    }
     let o = ks_env(&args, env);
     let v = fs::read_to_string(&res).ok().map(|s| {
         assert!(s.ends_with("]\n"), "trailing newline like the node collector");
@@ -246,7 +272,9 @@ fn search_errors_exit_2() {
 fn help_lists_redis_but_hides_the_file_backend() {
     for args in [["search", "--help"], ["mcp", "serve"]] {
         let mut a: Vec<&dyn AsRef<std::ffi::OsStr>> = args.iter().map(|s| s as &dyn AsRef<std::ffi::OsStr>).collect();
-        if args[0] == "mcp" { a.push(&"--help"); }
+        if args[0] == "mcp" {
+            a.push(&"--help");
+        }
         let o = ks(&a);
         assert!(o.status.success(), "{}", err(&o));
         let help = out(&o);
@@ -293,7 +321,9 @@ fn test_redis() -> Option<(String, String)> {
 struct Purge(String, String);
 impl Drop for Purge {
     fn drop(&mut self) {
-        if let Ok(mut i) = ks_core::index::Index::connect(&self.0, &self.1) { let _ = i.purge(); }
+        if let Ok(mut i) = ks_core::index::Index::connect(&self.0, &self.1) {
+            let _ = i.purge();
+        }
     }
 }
 
@@ -310,8 +340,22 @@ fn index_rebuild_then_redis_search_is_byte_identical_to_file_search() {
     assert_eq!((s["cards"].clone(), s["eligible"].clone()), (json!(3), json!(3)), "{s}");
     let again = ks_env(&[&"index", &"rebuild", &"--data", &f.data, &"--vocab", &f.vocab], &env);
     assert_eq!(out(&again), out(&o), "rebuild is idempotent");
-    for qs in [json!([{"qid": "Q1", "query": "x", "terms": ["Redis Stack", "ttl"]}]), json!([{"qid": "Q2", "query": "첫째 줄 요약 and Session store", "terms": null}, {"qid": "Q3", "query": "x", "terms": ["가나다", "zzz"]}])] {
-        let qs = qs.as_array().unwrap().iter().map(|q| { let mut q = q.clone(); if q["terms"].is_null() { q.as_object_mut().unwrap().remove("terms"); } q }).collect::<Vec<_>>();
+    for qs in [
+        json!([{"qid": "Q1", "query": "x", "terms": ["Redis Stack", "ttl"]}]),
+        json!([{"qid": "Q2", "query": "첫째 줄 요약 and Session store", "terms": null}, {"qid": "Q3", "query": "x", "terms": ["가나다", "zzz"]}]),
+    ] {
+        let qs = qs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| {
+                let mut q = q.clone();
+                if q["terms"].is_null() {
+                    q.as_object_mut().unwrap().remove("terms");
+                }
+                q
+            })
+            .collect::<Vec<_>>();
         for limit in ["40", "1"] {
             let (fo, _) = search_with(&f, Value::Array(qs.clone()), "file", &env, &["--limit", limit]);
             assert!(fo.status.success(), "{}", err(&fo));
@@ -342,7 +386,10 @@ fn record_then_dump_writes_append_only_jsonl() {
     assert_eq!((s["appended"].clone(), s["total"].clone()), (json!(1), json!(1)));
     let line = fs::read_to_string(dir.join("applications.jsonl")).unwrap();
     let v: Value = serde_json::from_str(line.trim_end()).unwrap();
-    assert_eq!((v["task"].as_str(), v["card"].as_str(), v["verdict"].as_str(), v["reason"].as_str(), v["outcome"].as_str()), (Some("T-1"), Some("0123456789abcdef"), Some("B"), Some("수단 차용"), Some("partial")));
+    assert_eq!(
+        (v["task"].as_str(), v["card"].as_str(), v["verdict"].as_str(), v["reason"].as_str(), v["outcome"].as_str()),
+        (Some("T-1"), Some("0123456789abcdef"), Some("B"), Some("수단 차용"), Some("partial"))
+    );
     let o = ks_env(&[&"record", &"dump", &"--out", &dir], &env);
     assert_eq!(serde_json::from_str::<Value>(&out(&o)).unwrap()["appended"], json!(0));
     assert_eq!(fs::read_to_string(dir.join("applications.jsonl")).unwrap(), line);
@@ -539,12 +586,9 @@ fn card_id_prints_the_card_key_and_id_that_import_gives_the_same_source() {
     write_jsonl(&f.kit.join("topic-c.jsonl"), &[local]);
     assert!(import(&f, &[]).status.success());
     let files = md_files(&f.data.join("cards"));
-    for (source, key) in [
-        ("https://m.com/a", "https://m.com/a"),
-        (" HTTPS://M.com/a/?utm_source=x#top ", "https://m.com/a"),
-        ("https://m.com/b", "https://m.com/b"),
-        ("notes/local-001.md", "path:notes/local-001.md"),
-    ] {
+    for (source, key) in
+        [("https://m.com/a", "https://m.com/a"), (" HTTPS://M.com/a/?utm_source=x#top ", "https://m.com/a"), ("https://m.com/b", "https://m.com/b"), ("notes/local-001.md", "path:notes/local-001.md")]
+    {
         let o = ks(&[&"card", &"id", &"--source", &source]);
         assert!(o.status.success(), "{source}: {}", err(&o));
         let v: Value = serde_json::from_str(&out(&o)).unwrap_or_else(|e| panic!("{source}: not JSON ({e}): {}", out(&o)));
@@ -703,7 +747,9 @@ fn index_rebuild_excludes_bad_files_reports_them_and_search_keeps_working() {
     assert!(import(&f, &[]).status.success());
     let rebuild = |extra: &[&str]| {
         let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"index", &"rebuild", &"--data", &f.data, &"--vocab", &f.vocab];
-        for e in extra { args.push(e); }
+        for e in extra {
+            args.push(e);
+        }
         ks_env(&args, &env)
     };
     assert!(rebuild(&[]).status.success());
@@ -717,17 +763,17 @@ fn index_rebuild_excludes_bad_files_reports_them_and_search_keeps_working() {
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let s: Value = serde_json::from_str(&out(&o)).unwrap();
     assert_eq!((s["cards"].clone(), s["eligible"].clone()), (json!(2), json!(2)), "{s}");
-    let mut kinds: Vec<(String, String)> = s["excluded"].as_array().unwrap().iter()
+    let mut kinds: Vec<(String, String)> = s["excluded"]
+        .as_array()
+        .unwrap()
+        .iter()
         .map(|e| (Path::new(e["path"].as_str().unwrap()).strip_prefix(f.data.join("cards")).unwrap().display().to_string(), e["kind"].as_str().unwrap().to_string()))
         .collect();
     kinds.sort();
     let id_a = ks_core::card::card_id("https://m.com/a");
     let id_b = ks_core::card::card_id("https://m.com/b");
-    let mut want = vec![
-        ("topic-a/half-written.md".to_string(), "unparsable".to_string()),
-        (format!("topic-a/{id_b}.md"), "invalid".to_string()),
-        (format!("topic-z/{id_a}.md"), "duplicate".to_string()),
-    ];
+    let mut want =
+        vec![("topic-a/half-written.md".to_string(), "unparsable".to_string()), (format!("topic-a/{id_b}.md"), "invalid".to_string()), (format!("topic-z/{id_a}.md"), "duplicate".to_string())];
     want.sort();
     assert_eq!(kinds, want);
     let e = err(&o);

@@ -376,7 +376,14 @@ pub fn result_from_answer(answer: &Value, seen: &HashSet<String>) -> PollResult 
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|r| Some(PollItem { url: r["url"].as_str()?.to_string(), title: r["title"].as_str().unwrap_or("").to_string(), snippet: r["snippet"].as_str().map(String::from), ..PollItem::default() }))
+                .filter_map(|r| {
+                    Some(PollItem {
+                        url: r["url"].as_str()?.to_string(),
+                        title: r["title"].as_str().unwrap_or("").to_string(),
+                        snippet: r["snippet"].as_str().map(String::from),
+                        ..PollItem::default()
+                    })
+                })
                 .collect();
             let reached = items.iter().any(|i| canonical_url(&i.url).is_some_and(|c| seen.contains(&candidate_id(&c))));
             let marker = items.first().map(|i| Marker { url: i.url.clone(), published_at: None });

@@ -1,7 +1,7 @@
 //! Discovery layer: candidate store, hard filters, the score S = R·F·N·P, the three bands, the review digest,
 //! τ calibration, the channel scheduler and the poll cycle. Everything runs on a fake clock and fake providers.
 use ks_core::discovery::calibrate;
-use ks_core::discovery::canonical::{canonical_url, candidate_id};
+use ks_core::discovery::canonical::{candidate_id, canonical_url};
 use ks_core::discovery::clock::{format_ts, parse_ts, Ts, DAY, HOUR};
 use ks_core::discovery::config::{DiscoveryConfig, Topics};
 use ks_core::discovery::cycle::{self, ProviderSet};
@@ -538,7 +538,16 @@ fn tau_hi_never_leaves_its_bounds_and_needs_enough_samples() {
     }
     assert!(calibrate::adjust(&st, now()).is_none(), "4 < calibration_min_samples");
     audited(&mut st, 9, 0.95, Decision::Reject);
-    st.calibration.push(CalibrationRow { at: format_ts(now()), tau_hi_old: 0.85, tau_hi_new: 0.9, precision: Some(0.0), samples: 5, near_band_accept_rate: None, near_band_samples: 0, reason: "t".into() });
+    st.calibration.push(CalibrationRow {
+        at: format_ts(now()),
+        tau_hi_old: 0.85,
+        tau_hi_new: 0.9,
+        precision: Some(0.0),
+        samples: 5,
+        near_band_accept_rate: None,
+        near_band_samples: 0,
+        reason: "t".into(),
+    });
     assert!(calibrate::adjust(&st, now()).is_none(), "already at tau_hi_max");
 }
 
@@ -654,7 +663,18 @@ fn the_plan_picks_channels_by_value_within_the_discovery_budget() {
     // sorted by V, descending
     assert!(p.entries.windows(2).all(|w| w[0].value >= w[1].value));
     // pages already spent today come off the budget
-    st.polls.push(PollRow { poll_id: "p".into(), at: format_ts(now() - HOUR), channel: "x".into(), provider: "fake".into(), status: "ok".into(), pages_used: 6, items: 0, new_items: 0, reached_marker: true, detail: None });
+    st.polls.push(PollRow {
+        poll_id: "p".into(),
+        at: format_ts(now() - HOUR),
+        channel: "x".into(),
+        provider: "fake".into(),
+        status: "ok".into(),
+        pages_used: 6,
+        items: 0,
+        new_items: 0,
+        reached_marker: true,
+        detail: None,
+    });
     let p2 = schedule::plan(&st, now(), &kinds);
     assert_eq!(p2.budget.remaining, 0);
     assert!(p2.entries.iter().all(|e| !e.chosen));
@@ -819,11 +839,7 @@ impl Provider for FakeProvider {
             Some(Stop::RateLimited) => "rate_limited",
             Some(_) => "blocked",
         };
-        PollResult {
-            end: Some(PollEnd { pages_used: 1, marker, reached_marker: false, status: status.into(), detail: None }),
-            stop: stop.map(|s| (s, status.to_string())),
-            items,
-        }
+        PollResult { end: Some(PollEnd { pages_used: 1, marker, reached_marker: false, status: status.into(), detail: None }), stop: stop.map(|s| (s, status.to_string())), items }
     }
 }
 

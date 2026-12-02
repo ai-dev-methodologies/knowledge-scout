@@ -194,7 +194,9 @@ fn lexical(a: &EvalArgs, golden: &Golden, cards: &[Card], depth: usize) -> Resul
     let vocab_path = crate::mcp::vocab_path(&a.data, a.vocab.clone())?;
     let (vocab, vocab_fp) = Vocab::load_with_fingerprint(&vocab_path)?;
     let id_of: HashMap<&str, &str> = cards.iter().map(|c| (c.card_key.as_str(), c.id.as_str())).collect();
-    let ids = |r: ks_core::collect::QueryResult| -> Vec<String> { r.candidates.iter().map(|c| id_of.get(c.card_key.as_str()).map_or_else(|| ks_core::card::card_id(&c.card_key), |id| (*id).to_string())).collect() };
+    let ids = |r: ks_core::collect::QueryResult| -> Vec<String> {
+        r.candidates.iter().map(|c| id_of.get(c.card_key.as_str()).map_or_else(|| ks_core::card::card_id(&c.card_key), |id| (*id).to_string())).collect()
+    };
     let mut runs = Vec::with_capacity(golden.queries.len());
     match a.backend {
         Backend::File => {

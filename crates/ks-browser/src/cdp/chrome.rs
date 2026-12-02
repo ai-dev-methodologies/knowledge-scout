@@ -122,9 +122,7 @@ fn cloexec_pipe() -> Result<(RawFd, RawFd), String> {
 pub fn launch_chrome(options: &LaunchOptions) -> Result<ChromeProcess, String> {
     let chrome_path = match &options.executable_path {
         Some(p) => p.clone(),
-        None => find_chrome().ok_or_else(|| {
-            "Chrome not found. Install Google Chrome or set KS_CHROME to its executable.".to_string()
-        })?,
+        None => find_chrome().ok_or_else(|| "Chrome not found. Install Google Chrome or set KS_CHROME to its executable.".to_string())?,
     };
 
     // --remote-debugging-pipe: Chrome reads NUL-terminated JSON commands from fd 3 and writes
@@ -139,12 +137,7 @@ pub fn launch_chrome(options: &LaunchOptions) -> Result<ChromeProcess, String> {
     };
 
     let mut cmd = Command::new(&chrome_path);
-    cmd.args(chrome_args(options))
-        .env_clear()
-        .envs(crate::child_env(std::env::vars_os()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    cmd.args(chrome_args(options)).env_clear().envs(crate::child_env(std::env::vars_os())).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
 
     // Place Chrome in its own process group so we can kill the entire tree
     // (main process + helpers) with a single killpg(), and hand it the pipe as fds 3 and 4.
@@ -166,9 +159,7 @@ pub fn launch_chrome(options: &LaunchOptions) -> Result<ChromeProcess, String> {
         }
     }
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to launch Chrome at {:?}: {}", chrome_path, e))?;
+    let child = cmd.spawn().map_err(|e| format!("Failed to launch Chrome at {:?}: {}", chrome_path, e))?;
     // Chrome holds its own copies now; dropping ours lets EOF reach the reader when Chrome exits.
     drop(cmd_r);
     drop(resp_w);
@@ -181,11 +172,7 @@ pub fn find_chrome() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("KS_CHROME").map(PathBuf::from) {
         return p.is_file().then_some(p);
     }
-    let candidates = [
-        "Google Chrome.app/Contents/MacOS/Google Chrome",
-        "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
-        "Chromium.app/Contents/MacOS/Chromium",
-    ];
+    let candidates = ["Google Chrome.app/Contents/MacOS/Google Chrome", "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary", "Chromium.app/Contents/MacOS/Chromium"];
     let home_apps = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
     for apps in std::iter::once(PathBuf::from("/Applications")).chain(home_apps) {
         for c in &candidates {

@@ -15,13 +15,7 @@ pub const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 /// or default-browser prompts, no sync (accepting Chrome's sync offer would bring the personal
 /// account's passwords and extensions into the ks profile), the sign-in page. Nothing else.
 pub fn login_args(profile_dir: &Path) -> Vec<String> {
-    vec![
-        format!("--user-data-dir={}", profile_dir.display()),
-        "--no-first-run".into(),
-        "--no-default-browser-check".into(),
-        "--disable-sync".into(),
-        SIGN_IN_URL.into(),
-    ]
+    vec![format!("--user-data-dir={}", profile_dir.display()), "--no-first-run".into(), "--no-default-browser-check".into(), "--disable-sync".into(), SIGN_IN_URL.into()]
 }
 
 /// The same executable the daemon would start (`KS_CHROME`, then the standard locations).
@@ -64,8 +58,5 @@ pub fn stop(child: &mut Child, timeout: Duration) -> Result<(), String> {
             Err(e) => return Err(format!("waiting for Chrome (pid {pid}): {e}")),
         }
     }
-    Err(format!(
-        "Chrome (pid {pid}) did not exit within {} s after it was asked to close. It was not killed, because that can lose the sign-in: quit that Chrome yourself (Cmd+Q)",
-        timeout.as_secs()
-    ))
+    Err(format!("Chrome (pid {pid}) did not exit within {} s after it was asked to close. It was not killed, because that can lose the sign-in: quit that Chrome yourself (Cmd+Q)", timeout.as_secs()))
 }

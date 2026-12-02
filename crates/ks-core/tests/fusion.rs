@@ -64,7 +64,12 @@ impl Env {
         let cards: Vec<CardInput> = titles.iter().enumerate().map(|(i, t)| CardInput::from_card(&card(&format!("https://example.com/{i}"), t, scopes[i % 2]), &vocab, None)).collect();
         let idx = build_index(cards, &Linker::new(&vocab, None))?;
         let m = model();
-        write_index(&mut self.con(), &self.prefix, &idx, &BuildSources { vocab_json: VOCAB, aliases_json: None, model: &m, vectors: None, enrich: None, extra_meta: vec![("cards_fp".into(), "fp-1".into())] })
+        write_index(
+            &mut self.con(),
+            &self.prefix,
+            &idx,
+            &BuildSources { vocab_json: VOCAB, aliases_json: None, model: &m, vectors: None, enrich: None, extra_meta: vec![("cards_fp".into(), "fp-1".into())] },
+        )
     }
 }
 impl Drop for Env {
@@ -135,7 +140,18 @@ fn keys_of_plain_ks_or_unknown_keys_are_never_replaced() {
     assert!(e.contains(&format!("{}other", env.prefix)) && e.contains("nothing was deleted"), "{e}");
     // an index without fusion meta (no keys): refused
     let _: () = redis::cmd("DEL").arg(format!("{}other", env.prefix)).query(&mut con).unwrap();
-    let _: () = redis::cmd("FT.CREATE").arg(format!("{}idx", env.prefix)).arg("ON").arg("HASH").arg("PREFIX").arg(1).arg(format!("{}nothing:", env.prefix)).arg("SCHEMA").arg("f").arg("TEXT").query(&mut con).unwrap();
+    let _: () = redis::cmd("FT.CREATE")
+        .arg(format!("{}idx", env.prefix))
+        .arg("ON")
+        .arg("HASH")
+        .arg("PREFIX")
+        .arg(1)
+        .arg(format!("{}nothing:", env.prefix))
+        .arg("SCHEMA")
+        .arg("f")
+        .arg("TEXT")
+        .query(&mut con)
+        .unwrap();
     assert!(env.build(&["Redis caching"]).unwrap_err().to_string().contains("not a fusion index"));
     let _: () = redis::cmd("FT.DROPINDEX").arg(format!("{}idx", env.prefix)).query(&mut con).unwrap();
     let _: () = redis::cmd("SET").arg(format!("{}other", env.prefix)).arg("z").query(&mut con).unwrap();

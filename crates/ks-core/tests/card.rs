@@ -30,7 +30,9 @@ fn full() -> Card {
     ];
     c.limits = "가상의 서비스 하나를 가정한 예시라 다른 환경에 그대로 옮길 수 없다.".into();
     c.reusable_elements = vec![
-        Element { term: "key-prefix".into(), kind: "method".into(), desc: "키 이름 앞에 접두사를 붙인다.".into(), anchor: "Key prefix namespacing".into(), requires: Some("redis 7 이상".into()) },
+        Element {
+            term: "key-prefix".into(), kind: "method".into(), desc: "키 이름 앞에 접두사를 붙인다.".into(), anchor: "Key prefix namespacing".into(), requires: Some("redis 7 이상".into())
+        },
         Element { term: "ttl".into(), kind: "pitfall".into(), desc: "만료 시간을 갱신하지 않는다.".into(), anchor: "TTL never refreshed".into(), requires: None },
     ];
     c
@@ -109,10 +111,14 @@ fn parse_rejects_malformed_files() {
 
 #[test]
 fn from_kit_maps_fields_and_classifies_terms() {
-    let vocab = Vocab::from_json(r#"{"version":1,"terms":[
+    let vocab = Vocab::from_json(
+        r#"{"version":1,"terms":[
         {"term":"redis","facet":"entity","aliases":["redis-stack"]},
         {"term":"ttl","facet":"technique","aliases":[]},
-        {"term":"agent-memory","facet":"domain","aliases":[]}]}"#, "t").unwrap();
+        {"term":"agent-memory","facet":"domain","aliases":[]}]}"#,
+        "t",
+    )
+    .unwrap();
     let kit = json!({
         "schema": "card-v1", "card_key": "https://m.com/a", "tier": "L1", "topic": "t1", "status": "synthesized",
         "path": "sources/example/t1/a.md", "sha256": "abc", "title": "Title A", "author": "Secret Author",

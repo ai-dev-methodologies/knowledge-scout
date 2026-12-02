@@ -43,7 +43,11 @@ pub fn report(st: &State) -> Report {
     let mut auto: BTreeMap<&str, &DecisionRow> = BTreeMap::new();
     let mut person: BTreeMap<&str, &DecisionRow> = BTreeMap::new();
     for d in &st.decisions {
-        if d.by == By::Auto { auto.insert(&d.id, d) } else { person.insert(&d.id, d) };
+        if d.by == By::Auto {
+            auto.insert(&d.id, d)
+        } else {
+            person.insert(&d.id, d)
+        };
     }
     let (mut pairs, mut agree) = (0, 0);
     let (mut acc_n, mut acc_ok, mut rej_n, mut rej_miss) = (0, 0, 0, 0);

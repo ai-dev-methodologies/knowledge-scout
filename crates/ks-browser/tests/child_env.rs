@@ -9,10 +9,22 @@ fn vars(names: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
 #[test]
 fn only_allowlisted_names_pass_and_no_redis_secret() {
     let got: Vec<String> = child_env(vars(&[
-        ("HOME", "/h"), ("PATH", "/bin"), ("TMPDIR", "/t"), ("LANG", "en_US.UTF-8"),
-        ("KS_HOME", "/k"), ("KS_NOTIFY", "0"), ("KS_CHROME", "/c"), ("KS_QUOTA_HOURLY", "5"),
-        ("KS_REDIS_PASSWORD", "secret"), ("KS_REDIS_URL", "redis://:secret@x"), ("KS_TEST_REDIS_URL", "redis://:secret@x"),
-        ("AWS_SECRET_ACCESS_KEY", "x"), ("SSH_AUTH_SOCK", "/s"), ("LC_ALL", "C"), ("ks_home", "/lower"), ("KS", "x"),
+        ("HOME", "/h"),
+        ("PATH", "/bin"),
+        ("TMPDIR", "/t"),
+        ("LANG", "en_US.UTF-8"),
+        ("KS_HOME", "/k"),
+        ("KS_NOTIFY", "0"),
+        ("KS_CHROME", "/c"),
+        ("KS_QUOTA_HOURLY", "5"),
+        ("KS_REDIS_PASSWORD", "secret"),
+        ("KS_REDIS_URL", "redis://:secret@x"),
+        ("KS_TEST_REDIS_URL", "redis://:secret@x"),
+        ("AWS_SECRET_ACCESS_KEY", "x"),
+        ("SSH_AUTH_SOCK", "/s"),
+        ("LC_ALL", "C"),
+        ("ks_home", "/lower"),
+        ("KS", "x"),
     ]))
     .into_iter()
     .map(|(k, _)| k.into_string().unwrap())

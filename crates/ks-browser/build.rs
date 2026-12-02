@@ -17,11 +17,7 @@ fn main() {
     let js_path = protocol_dir.join("js_protocol.json");
 
     if !browser_path.exists() && !js_path.exists() {
-        fs::write(
-            &out_path,
-            "// No protocol JSON files found in cdp-protocol/\n",
-        )
-        .unwrap();
+        fs::write(&out_path, "// No protocol JSON files found in cdp-protocol/\n").unwrap();
         return;
     }
 
@@ -44,8 +40,7 @@ fn main() {
     }
 
     // Collect all known type IDs per domain for cross-domain resolution
-    let mut domain_types: std::collections::HashMap<String, HashSet<String>> =
-        std::collections::HashMap::new();
+    let mut domain_types: std::collections::HashMap<String, HashSet<String>> = std::collections::HashMap::new();
     for domain in &all_domains {
         let mut types = HashSet::new();
         for td in &domain.types {
@@ -55,15 +50,10 @@ fn main() {
     }
 
     // Known recursive struct fields that need Box wrapping
-    let recursive_fields: HashSet<(&str, &str, &str)> = [
-        ("DOM", "Node", "contentDocument"),
-        ("DOM", "Node", "templateContent"),
-        ("DOM", "Node", "importedDocument"),
-        ("Accessibility", "AXNode", "sources"),
-        ("Runtime", "StackTrace", "parent"),
-    ]
-    .into_iter()
-    .collect();
+    let recursive_fields: HashSet<(&str, &str, &str)> =
+        [("DOM", "Node", "contentDocument"), ("DOM", "Node", "templateContent"), ("DOM", "Node", "importedDocument"), ("Accessibility", "AXNode", "sources"), ("Runtime", "StackTrace", "parent")]
+            .into_iter()
+            .collect();
 
     let mut output = String::new();
     output.push_str("use serde::{Deserialize, Serialize};\n\n");
@@ -192,11 +182,7 @@ fn to_snake_case(s: &str) -> String {
 
 /// Resolve a $ref type reference. Cross-domain refs like "Page.FrameId" become
 /// `super::cdp_page::FrameId`. Same-domain refs are used directly.
-fn resolve_ref(
-    r: &str,
-    current_domain: &str,
-    domain_types: &std::collections::HashMap<String, HashSet<String>>,
-) -> String {
+fn resolve_ref(r: &str, current_domain: &str, domain_types: &std::collections::HashMap<String, HashSet<String>>) -> String {
     let parts: Vec<&str> = r.split('.').collect();
     if parts.len() == 2 {
         let ref_domain = parts[0];
@@ -205,15 +191,8 @@ fn resolve_ref(
             to_pascal_case(ref_type)
         } else {
             // Check if this type actually exists in the referenced domain
-            if domain_types
-                .get(ref_domain)
-                .is_some_and(|t| t.contains(ref_type))
-            {
-                format!(
-                    "super::cdp_{}::{}",
-                    to_snake_case(ref_domain),
-                    to_pascal_case(ref_type)
-                )
+            if domain_types.get(ref_domain).is_some_and(|t| t.contains(ref_type)) {
+                format!("super::cdp_{}::{}", to_snake_case(ref_domain), to_pascal_case(ref_type))
             } else {
                 // Fall back to serde_json::Value for unknown cross-domain refs
                 "serde_json::Value".to_string()
@@ -224,11 +203,7 @@ fn resolve_ref(
     }
 }
 
-fn map_type_in_domain(
-    prop: &Property,
-    current_domain: &str,
-    domain_types: &std::collections::HashMap<String, HashSet<String>>,
-) -> String {
+fn map_type_in_domain(prop: &Property, current_domain: &str, domain_types: &std::collections::HashMap<String, HashSet<String>>) -> String {
     if let Some(ref r) = prop.ref_type {
         let type_name = resolve_ref(r, current_domain, domain_types);
         if prop.optional {
@@ -320,17 +295,9 @@ fn is_rust_keyword(s: &str) -> bool {
     )
 }
 
-fn generate_domain(
-    domain: &Domain,
-    domain_types: &std::collections::HashMap<String, HashSet<String>>,
-    recursive_fields: &HashSet<(&str, &str, &str)>,
-    output: &mut String,
-) {
+fn generate_domain(domain: &Domain, domain_types: &std::collections::HashMap<String, HashSet<String>>, recursive_fields: &HashSet<(&str, &str, &str)>, output: &mut String) {
     let mod_name = to_snake_case(&domain.domain);
-    output.push_str(&format!(
-        "#[allow(dead_code, non_snake_case, non_camel_case_types, clippy::enum_variant_names)]\npub mod cdp_{} {{\n",
-        mod_name
-    ));
+    output.push_str(&format!("#[allow(dead_code, non_snake_case, non_camel_case_types, clippy::enum_variant_names)]\npub mod cdp_{} {{\n", mod_name));
     output.push_str("    use super::*;\n\n");
 
     for type_def in &domain.types {
@@ -348,33 +315,20 @@ fn generate_domain(
                     variant = format!("V{}", variant);
                 }
                 if seen_variants.insert(variant.clone()) {
-                    output.push_str(&format!(
-                        "        #[serde(rename = \"{}\")]\n        {},\n",
-                        val, variant
-                    ));
+                    output.push_str(&format!("        #[serde(rename = \"{}\")]\n        {},\n", val, variant));
                 }
             }
             output.push_str("    }\n\n");
         } else if type_def.type_kind == "object" && !type_def.properties.is_empty() {
-            output.push_str(
-                "    #[derive(Debug, Clone, Serialize, Deserialize)]\n    #[serde(rename_all = \"camelCase\")]\n",
-            );
+            output.push_str("    #[derive(Debug, Clone, Serialize, Deserialize)]\n    #[serde(rename_all = \"camelCase\")]\n");
             output.push_str(&format!("    pub struct {} {{\n", type_def.id));
             for prop in &type_def.properties {
                 let field_name = to_snake_case(&prop.name);
-                let field_name = if is_rust_keyword(&field_name) {
-                    format!("r#{}", field_name)
-                } else {
-                    field_name
-                };
+                let field_name = if is_rust_keyword(&field_name) { format!("r#{}", field_name) } else { field_name };
                 let mut rust_type = map_type_in_domain(prop, &domain.domain, domain_types);
 
                 // Wrap recursive fields in Box
-                if recursive_fields.contains(&(
-                    domain.domain.as_str(),
-                    type_def.id.as_str(),
-                    prop.name.as_str(),
-                )) {
+                if recursive_fields.contains(&(domain.domain.as_str(), type_def.id.as_str(), prop.name.as_str())) {
                     if rust_type.starts_with("Option<") {
                         let inner = &rust_type[7..rust_type.len() - 1];
                         rust_type = format!("Option<Box<{}>>", inner);
@@ -384,22 +338,15 @@ fn generate_domain(
                 }
 
                 if prop.optional {
-                    output
-                        .push_str("        #[serde(skip_serializing_if = \"Option::is_none\")]\n");
+                    output.push_str("        #[serde(skip_serializing_if = \"Option::is_none\")]\n");
                 }
                 output.push_str(&format!("        pub {}: {},\n", field_name, rust_type));
             }
             output.push_str("    }\n\n");
         } else if type_def.type_kind == "object" && type_def.properties.is_empty() {
-            output.push_str(&format!(
-                "    pub type {} = serde_json::Value;\n\n",
-                type_def.id
-            ));
+            output.push_str(&format!("    pub type {} = serde_json::Value;\n\n", type_def.id));
         } else if type_def.type_kind == "array" {
-            output.push_str(&format!(
-                "    pub type {} = Vec<serde_json::Value>;\n\n",
-                type_def.id
-            ));
+            output.push_str(&format!("    pub type {} = Vec<serde_json::Value>;\n\n", type_def.id));
         } else if type_def.type_kind == "string" && type_def.enum_values.is_empty() {
             output.push_str(&format!("    pub type {} = String;\n\n", type_def.id));
         } else if type_def.type_kind == "integer" {
@@ -413,21 +360,14 @@ fn generate_domain(
         let pascal_name = to_pascal_case(&cmd.name);
 
         if !cmd.parameters.is_empty() {
-            output.push_str(
-                "    #[derive(Debug, Clone, Serialize, Deserialize)]\n    #[serde(rename_all = \"camelCase\")]\n",
-            );
+            output.push_str("    #[derive(Debug, Clone, Serialize, Deserialize)]\n    #[serde(rename_all = \"camelCase\")]\n");
             output.push_str(&format!("    pub struct {}Params {{\n", pascal_name));
             for param in &cmd.parameters {
                 let field_name = to_snake_case(&param.name);
-                let field_name = if is_rust_keyword(&field_name) {
-                    format!("r#{}", field_name)
-                } else {
-                    field_name
-                };
+                let field_name = if is_rust_keyword(&field_name) { format!("r#{}", field_name) } else { field_name };
                 let rust_type = map_type_in_domain(param, &domain.domain, domain_types);
                 if param.optional {
-                    output
-                        .push_str("        #[serde(skip_serializing_if = \"Option::is_none\")]\n");
+                    output.push_str("        #[serde(skip_serializing_if = \"Option::is_none\")]\n");
                 }
                 output.push_str(&format!("        pub {}: {},\n", field_name, rust_type));
             }
@@ -435,21 +375,14 @@ fn generate_domain(
         }
 
         if !cmd.returns.is_empty() {
-            output.push_str(
-                "    #[derive(Debug, Clone, Serialize, Deserialize)]\n    #[serde(rename_all = \"camelCase\")]\n",
-            );
+            output.push_str("    #[derive(Debug, Clone, Serialize, Deserialize)]\n    #[serde(rename_all = \"camelCase\")]\n");
             output.push_str(&format!("    pub struct {}Result {{\n", pascal_name));
             for ret in &cmd.returns {
                 let field_name = to_snake_case(&ret.name);
-                let field_name = if is_rust_keyword(&field_name) {
-                    format!("r#{}", field_name)
-                } else {
-                    field_name
-                };
+                let field_name = if is_rust_keyword(&field_name) { format!("r#{}", field_name) } else { field_name };
                 let rust_type = map_type_in_domain(ret, &domain.domain, domain_types);
                 if ret.optional {
-                    output
-                        .push_str("        #[serde(skip_serializing_if = \"Option::is_none\")]\n");
+                    output.push_str("        #[serde(skip_serializing_if = \"Option::is_none\")]\n");
                 }
                 output.push_str(&format!("        pub {}: {},\n", field_name, rust_type));
             }
@@ -460,21 +393,14 @@ fn generate_domain(
     for event in &domain.events {
         if !event.parameters.is_empty() {
             let pascal_name = to_pascal_case(&event.name);
-            output.push_str(
-                "    #[derive(Debug, Clone, Serialize, Deserialize)]\n    #[serde(rename_all = \"camelCase\")]\n",
-            );
+            output.push_str("    #[derive(Debug, Clone, Serialize, Deserialize)]\n    #[serde(rename_all = \"camelCase\")]\n");
             output.push_str(&format!("    pub struct {}Event {{\n", pascal_name));
             for param in &event.parameters {
                 let field_name = to_snake_case(&param.name);
-                let field_name = if is_rust_keyword(&field_name) {
-                    format!("r#{}", field_name)
-                } else {
-                    field_name
-                };
+                let field_name = if is_rust_keyword(&field_name) { format!("r#{}", field_name) } else { field_name };
                 let rust_type = map_type_in_domain(param, &domain.domain, domain_types);
                 if param.optional {
-                    output
-                        .push_str("        #[serde(skip_serializing_if = \"Option::is_none\")]\n");
+                    output.push_str("        #[serde(skip_serializing_if = \"Option::is_none\")]\n");
                 }
                 output.push_str(&format!("        pub {}: {},\n", field_name, rust_type));
             }

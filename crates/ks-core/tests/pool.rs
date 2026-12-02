@@ -17,7 +17,9 @@ impl Tmp {
     }
 }
 impl Drop for Tmp {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A card that passes every `ks card validate` rule.

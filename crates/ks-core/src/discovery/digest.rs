@@ -76,7 +76,11 @@ pub fn build(st: &State, now: Ts) -> DigestRow {
         let Some(d) = fin.get(c.id.as_str()) else { continue };
         // a stable pseudo-random order: the same state samples the same items, a new day samples afresh
         let key = hex::encode(Sha256::digest(format!("{today}\n{}", c.id)));
-        if d.decision == Decision::Accept { accepts.push((c, key)) } else { rejects.push((c, key)) }
+        if d.decision == Decision::Accept {
+            accepts.push((c, key))
+        } else {
+            rejects.push((c, key))
+        }
     }
     accepts.sort_by(|a, b| a.1.cmp(&b.1));
     rejects.sort_by(|a, b| a.1.cmp(&b.1));

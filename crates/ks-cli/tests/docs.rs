@@ -6,19 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const REQUIRED: [&str; 11] = [
-    "example",
-    "diagram",
-    "why",
-    "fit",
-    "quickstart",
-    "how",
-    "rag",
-    "remote",
-    "status",
-    "google",
-    "docs",
-];
+const REQUIRED: [&str; 11] = ["example", "diagram", "why", "fit", "quickstart", "how", "rag", "remote", "status", "google", "docs"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -34,10 +22,7 @@ fn markers(text: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
-        if let Some(id) = t
-            .strip_prefix("<!-- s:")
-            .and_then(|r| r.strip_suffix(" -->"))
-        {
+        if let Some(id) = t.strip_prefix("<!-- s:").and_then(|r| r.strip_suffix(" -->")) {
             let above_heading = lines.get(i + 1).is_some_and(|n| n.starts_with("## "));
             out.push((id.to_string(), above_heading));
         }
@@ -64,22 +49,12 @@ fn docs_sections_match() {
     let ko = markers(&read("README.ko.md"));
     let en_ids: Vec<&str> = en.iter().map(|m| m.0.as_str()).collect();
     let ko_ids: Vec<&str> = ko.iter().map(|m| m.0.as_str()).collect();
-    assert_eq!(
-        en_ids, ko_ids,
-        "README.md and README.ko.md must carry the same section markers in the same order"
-    );
+    assert_eq!(en_ids, ko_ids, "README.md and README.ko.md must carry the same section markers in the same order");
     for (name, ms) in [("README.md", &en), ("README.ko.md", &ko)] {
-        assert!(
-            ms.iter().all(|m| m.1),
-            "{name}: every marker must sit directly above a `## ` heading"
-        );
+        assert!(ms.iter().all(|m| m.1), "{name}: every marker must sit directly above a `## ` heading");
     }
     for (name, rel) in [("README.md", "README.md"), ("README.ko.md", "README.ko.md")] {
-        assert_eq!(
-            h2_count(&read(rel)),
-            en.len(),
-            "{name}: every `## ` heading needs exactly one marker above it"
-        );
+        assert_eq!(h2_count(&read(rel)), en.len(), "{name}: every `## ` heading needs exactly one marker above it");
     }
 }
 
@@ -88,10 +63,7 @@ fn docs_required_sections() {
     for rel in ["README.md", "README.ko.md"] {
         let ids: Vec<String> = markers(&read(rel)).into_iter().map(|m| m.0).collect();
         for want in REQUIRED {
-            assert!(
-                ids.iter().any(|i| i == want),
-                "{rel}: missing section marker `{want}`"
-            );
+            assert!(ids.iter().any(|i| i == want), "{rel}: missing section marker `{want}`");
         }
     }
 }
@@ -100,32 +72,18 @@ fn docs_required_sections() {
 fn readme_line_budget() {
     for rel in ["README.md", "README.ko.md"] {
         let n = read(rel).lines().count();
-        assert!(
-            (120..=160).contains(&n),
-            "{rel}: {n} lines, expected 120 to 160"
-        );
+        assert!((120..=160).contains(&n), "{rel}: {n} lines, expected 120 to 160");
     }
 }
 
 #[test]
 fn docs_no_install_in_first_40_lines() {
-    let banned = [
-        "cargo install",
-        "docker compose",
-        "claude plugin",
-        "/plugin install",
-        "Installation",
-        "설치와 설정",
-    ];
+    let banned = ["cargo install", "docker compose", "claude plugin", "/plugin install", "Installation", "설치와 설정"];
     for rel in ["README.md", "README.ko.md"] {
         let text = read(rel);
         for (i, l) in text.lines().take(40).enumerate() {
             for b in banned {
-                assert!(
-                    !l.contains(b),
-                    "{rel}:{}: installation detail `{b}` in the opening lines",
-                    i + 1
-                );
+                assert!(!l.contains(b), "{rel}:{}: installation detail `{b}` in the opening lines", i + 1);
             }
         }
     }
@@ -135,14 +93,8 @@ fn docs_no_install_in_first_40_lines() {
 fn readme_states_ft_hybrid_backlog() {
     for rel in ["README.md", "README.ko.md"] {
         let text = read(rel);
-        assert!(
-            text.contains("FT.HYBRID"),
-            "{rel}: the FT.HYBRID backlog notice is missing"
-        );
-        assert!(
-            text.contains("(v0.2.0)"),
-            "{rel}: remote MCP must be labelled (v0.2.0)"
-        );
+        assert!(text.contains("FT.HYBRID"), "{rel}: the FT.HYBRID backlog notice is missing");
+        assert!(text.contains("(v0.2.0)"), "{rel}: remote MCP must be labelled (v0.2.0)");
     }
 }
 
@@ -194,13 +146,7 @@ fn relative_links(text: &str) -> Vec<String> {
         if in_fence {
             continue;
         }
-        let no_code: String = l
-            .split('`')
-            .enumerate()
-            .filter(|(i, _)| i % 2 == 0)
-            .map(|(_, s)| s)
-            .collect::<Vec<_>>()
-            .join(" ");
+        let no_code: String = l.split('`').enumerate().filter(|(i, _)| i % 2 == 0).map(|(_, s)| s).collect::<Vec<_>>().join(" ");
         let mut rest = no_code.as_str();
         while let Some(i) = rest.find("](") {
             rest = &rest[i + 2..];
@@ -222,21 +168,12 @@ fn docs_relative_links_exist() {
     files.extend(doc_files());
     let mut checked = 0;
     for rel in files {
-        let dir = Path::new(&rel)
-            .parent()
-            .unwrap_or(Path::new(""))
-            .to_path_buf();
+        let dir = Path::new(&rel).parent().unwrap_or(Path::new("")).to_path_buf();
         for target in relative_links(&read(&rel)) {
             let path = root().join(&dir).join(&target);
-            assert!(
-                path.exists(),
-                "{rel}: link target `{target}` does not exist"
-            );
+            assert!(path.exists(), "{rel}: link target `{target}` does not exist");
             checked += 1;
         }
     }
-    assert!(
-        checked >= 10,
-        "expected the docs to link to each other; only {checked} relative links found"
-    );
+    assert!(checked >= 10, "expected the docs to link to each other; only {checked} relative links found");
 }

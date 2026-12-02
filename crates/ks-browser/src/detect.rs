@@ -30,11 +30,7 @@ struct Page {
 impl Page {
     fn new(p: &PageSnapshot) -> Page {
         let u = Url::parse(&p.url).ok();
-        Page {
-            host: u.as_ref().and_then(|u| u.host_str()).unwrap_or("").to_ascii_lowercase(),
-            path: u.as_ref().map(|u| u.path().to_string()).unwrap_or_default(),
-            doc: Html::parse_document(&p.html),
-        }
+        Page { host: u.as_ref().and_then(|u| u.host_str()).unwrap_or("").to_ascii_lowercase(), path: u.as_ref().map(|u| u.path().to_string()).unwrap_or_default(), doc: Html::parse_document(&p.html) }
     }
     fn has(&self, css: &str) -> bool {
         self.doc.select(&Selector::parse(css).expect("static selector")).next().is_some()
@@ -66,10 +62,7 @@ pub fn detect(page: &PageSnapshot) -> Option<Detection> {
     if page.status == 429 {
         return hit(Event::Blocked, "HTTP 429 Too Many Requests");
     }
-    if p.host == "consent.google.com"
-        || p.has("form[action*=\"consent.google.com\"]")
-        || text.contains("before you continue to google")
-        || text.contains("google 서비스를 계속 이용하기 전에")
+    if p.host == "consent.google.com" || p.has("form[action*=\"consent.google.com\"]") || text.contains("before you continue to google") || text.contains("google 서비스를 계속 이용하기 전에")
     {
         return hit(Event::Consent, "cookie / terms consent page");
     }
@@ -88,9 +81,7 @@ pub fn is_signed_in(page: &PageSnapshot) -> bool {
     let p = Page::new(page);
     p.host == "myaccount.google.com"
         && !p.path.starts_with("/intro")
-        && (p.has("a[href*=\"accounts.google.com/SignOutOptions\"]")
-            || p.has("[aria-label^=\"Google Account:\"]")
-            || p.has("[aria-label^=\"Google 계정:\"]"))
+        && (p.has("a[href*=\"accounts.google.com/SignOutOptions\"]") || p.has("[aria-label^=\"Google Account:\"]") || p.has("[aria-label^=\"Google 계정:\"]"))
 }
 
 /// Why a page cannot be used as a Google result page.

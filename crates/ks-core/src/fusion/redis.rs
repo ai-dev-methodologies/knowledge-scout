@@ -239,7 +239,19 @@ pub fn write_index(con: &mut Connection, prefix: &str, idx: &BuiltIndex, src: &B
         let mut pipe = redis::pipe();
         for i in start..(start + 200).min(idx.n) {
             let c = &idx.cards[i];
-            let cmd = pipe.cmd("HSET").arg(format!("{prefix}c:{i}")).arg("p").arg(&idx.payloads[i][..]).arg("id").arg(&c.id).arg("key").arg(&c.key).arg("title").arg(c.title.as_deref().unwrap_or("")).arg("scope").arg(&c.scope);
+            let cmd = pipe
+                .cmd("HSET")
+                .arg(format!("{prefix}c:{i}"))
+                .arg("p")
+                .arg(&idx.payloads[i][..])
+                .arg("id")
+                .arg(&c.id)
+                .arg("key")
+                .arg(&c.key)
+                .arg("title")
+                .arg(c.title.as_deref().unwrap_or(""))
+                .arg("scope")
+                .arg(&c.scope);
             for (k, v) in idx.text_fields(i) {
                 cmd.arg(k).arg(v);
             }
@@ -380,7 +392,8 @@ impl Searcher {
         let avg: [f64; NF] = avg_v.try_into().map_err(|_| Error::msg("fusion: bad avg in the index meta"))?;
         let vocab = Vocab::from_json(&get("vocab_json")?, "index meta vocab_json")?;
         let aliases_text = get("aliases_json")?;
-        let aliases: Option<serde_json::Value> = if aliases_text.is_empty() { None } else { Some(serde_json::from_str(&aliases_text).map_err(|_| Error::msg("fusion: bad alias dictionary in the index meta"))?) };
+        let aliases: Option<serde_json::Value> =
+            if aliases_text.is_empty() { None } else { Some(serde_json::from_str(&aliases_text).map_err(|_| Error::msg("fusion: bad alias dictionary in the index meta"))?) };
         let linker = Linker::new(&vocab, aliases.as_ref());
         let model = match model {
             Some(m) => m,
@@ -417,7 +430,9 @@ impl Searcher {
         match self.index_state()? {
             IndexState::Unchanged => Ok(()),
             IndexState::Rebuilt => Err(Error::msg(format!("fusion: the index under {} was rebuilt, so this result was dropped; search again", self.prefix))),
-            IndexState::Incomplete => Err(Error::msg(format!("fusion: the index under {} is incomplete (a build is running or failed), so this result was dropped; rebuild it or search again later", self.prefix))),
+            IndexState::Incomplete => {
+                Err(Error::msg(format!("fusion: the index under {} is incomplete (a build is running or failed), so this result was dropped; rebuild it or search again later", self.prefix)))
+            }
         }
     }
 
@@ -566,7 +581,9 @@ mod tests {
         for k in ["ksf-team:m", "ksf-team:t", "ksf-team:c:0", "ksf-team:c:5606"] {
             assert_eq!(classify(p, k), KeyKind::Fusion, "{k}");
         }
-        for k in ["ksf-team:meta", "ksf-team:apply", "ksf-team:card:ab", "ksf-team:auth:key:x", "ksf-team:rebuild-lock", "ksf-team:meta-next", "ksf-team:builds", "ksf-team:doc:v2:1-ab:0123456789abcdef"] {
+        for k in
+            ["ksf-team:meta", "ksf-team:apply", "ksf-team:card:ab", "ksf-team:auth:key:x", "ksf-team:rebuild-lock", "ksf-team:meta-next", "ksf-team:builds", "ksf-team:doc:v2:1-ab:0123456789abcdef"]
+        {
             assert_eq!(classify(p, k), KeyKind::Ks, "{k}");
         }
         for k in ["ksf-team:session:1", "ksf-team:c:", "ksf-team:c:1x", "ksf-team:m2", "ksf-team:tt", "ksf-team:idx"] {

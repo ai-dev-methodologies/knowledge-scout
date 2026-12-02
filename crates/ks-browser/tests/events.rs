@@ -47,10 +47,8 @@ fn log_lines_are_json_in_a_0600_file_and_tail_returns_the_last_n() {
     let home = tmp();
     let paths = Paths::new(&home);
     for i in 1..=12 {
-        let e = LogEntry {
-            ts: utc_now(), event: Some(Event::Captcha), profile: "default".into(), mode: "headless".into(),
-            query_index: Some(i), result: "stopped".into(), reason: "CAPTCHA page".into(),
-        };
+        let e =
+            LogEntry { ts: utc_now(), event: Some(Event::Captcha), profile: "default".into(), mode: "headless".into(), query_index: Some(i), result: "stopped".into(), reason: "CAPTCHA page".into() };
         append_log(&paths, &e).unwrap();
     }
     let log = paths.events_log();

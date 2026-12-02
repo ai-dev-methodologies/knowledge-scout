@@ -6,8 +6,8 @@ use ks_browser::client::Client;
 use ks_browser::events::Event;
 use ks_browser::paths::{validate_profile_name, Paths};
 use ks_browser::Mode;
-use serde_json::{json, Value};
 use ks_core::queue::{known_card_keys, QueueWriter};
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -218,8 +218,8 @@ pub fn auth(cmd: AuthCmd) -> Result<ExitCode> {
             for d in [c.paths.home.clone(), c.paths.run_dir()] {
                 ks_browser::paths::ensure_private_dir(&d).with_context(|| format!("{}", d.display()))?;
             }
-            let _lock = ks_browser::daemon::lock_profile_within(&c.paths, &c.profile, std::time::Duration::from_secs(2))
-                .map_err(|e| anyhow::anyhow!("{e}; run `ks browser disconnect` and try again"))?;
+            let _lock =
+                ks_browser::daemon::lock_profile_within(&c.paths, &c.profile, std::time::Duration::from_secs(2)).map_err(|e| anyhow::anyhow!("{e}; run `ks browser disconnect` and try again"))?;
             let profiles = c.paths.profiles_dir();
             if std::fs::symlink_metadata(&profiles).is_ok_and(|m| m.file_type().is_symlink()) {
                 bail!("{} is a symlink; not deleting anything through it", profiles.display());
@@ -242,9 +242,7 @@ pub fn auth(cmd: AuthCmd) -> Result<ExitCode> {
 }
 
 pub fn handoff(event: String, p: ProfileArg) -> Result<ExitCode> {
-    let e = Event::parse(&event).with_context(|| {
-        format!("unknown event {event:?}; one of {}", Event::ALL.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(", "))
-    })?;
+    let e = Event::parse(&event).with_context(|| format!("unknown event {event:?}; one of {}", Event::ALL.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(", ")))?;
     Ok(emit(call_running(&client(&p)?, json!({"cmd": "handoff", "event": e.as_str()}))?))
 }
 

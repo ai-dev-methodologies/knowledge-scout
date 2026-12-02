@@ -7,7 +7,11 @@ use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Scope { Private, Team, Public }
+pub enum Scope {
+    Private,
+    Team,
+    Public,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Access {
@@ -143,7 +147,11 @@ impl Card {
         }
 
         #[derive(PartialEq)]
-        enum Sec { Head, Summary, Limits }
+        enum Sec {
+            Head,
+            Summary,
+            Limits,
+        }
         let (mut sec, mut seen_summary, mut seen_limits) = (Sec::Head, false, false);
         let mut limits: Vec<&str> = vec![];
         for line in rest[body_start..].lines() {
@@ -178,9 +186,7 @@ impl Card {
             _ => return Err(Error::msg("card_key: required string")),
         };
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-        let list = |k: &str| -> Vec<String> {
-            v.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
-        };
+        let list = |k: &str| -> Vec<String> { v.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
         let mut c = Card::new(key);
         c.title = s("title");
         c.source_url = s("source_url");
@@ -213,7 +219,9 @@ impl Card {
         (c.entities, c.techniques, c.domains, c.new_terms) = (got.entities, got.techniques, got.domains, got.new_terms);
         match Card::parse(&c.render()) {
             Ok(back) if back == c => Ok(c),
-            _ => Err(Error::msg(format!("{key}: content is not representable in card-v1 markdown (newline in a summary line, or limits that start/end with a blank line or contain a section heading)"))),
+            _ => {
+                Err(Error::msg(format!("{key}: content is not representable in card-v1 markdown (newline in a summary line, or limits that start/end with a blank line or contain a section heading)")))
+            }
         }
     }
 }
@@ -226,7 +234,11 @@ pub fn parse_kit_line(line: &str) -> Result<Value> {
 }
 
 fn hex4(s: &str) -> Option<u32> {
-    if s.len() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit()) { u32::from_str_radix(s, 16).ok() } else { None }
+    if s.len() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        u32::from_str_radix(s, 16).ok()
+    } else {
+        None
+    }
 }
 
 fn replace_lone_surrogates(line: &str) -> String {

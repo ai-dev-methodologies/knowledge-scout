@@ -19,22 +19,19 @@ fn ratio(a: f64, b: f64) -> Value {
 pub fn stats(st: &State) -> Value {
     let pages: u64 = st.polls.iter().map(|p| u64::from(p.pages_used)).sum();
     let fin = st.final_decisions();
-    let accepted = st
-        .candidates
-        .values()
-        .filter(|c| fin.get(c.id.as_str()).is_some_and(|d| d.decision == Decision::Accept))
-        .filter(|c| st.queue.get(&c.id).is_none_or(|q| q.state != QueueState::Noise))
-        .count();
+    let accepted =
+        st.candidates.values().filter(|c| fin.get(c.id.as_str()).is_some_and(|d| d.decision == Decision::Accept)).filter(|c| st.queue.get(&c.id).is_none_or(|q| q.state != QueueState::Noise)).count();
     let scored: Vec<_> = st.candidates.values().filter(|c| c.score.is_some()).collect();
     let review = scored.iter().filter(|c| c.band == Band::Review).count();
     let mut bands: BTreeMap<&str, usize> = BTreeMap::new();
     for c in st.candidates.values() {
-        *bands.entry(match c.band {
-            Band::Accept => "accept",
-            Band::Reject => "reject",
-            Band::Review => "review",
-        })
-        .or_default() += 1;
+        *bands
+            .entry(match c.band {
+                Band::Accept => "accept",
+                Band::Reject => "reject",
+                Band::Review => "review",
+            })
+            .or_default() += 1;
     }
     let mut queue: BTreeMap<String, usize> = BTreeMap::new();
     for q in st.queue.values() {

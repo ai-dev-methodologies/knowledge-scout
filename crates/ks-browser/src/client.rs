@@ -51,11 +51,7 @@ impl Client {
     /// checked is the file that is read.
     pub fn read_token(&self) -> Result<String, String> {
         let path = self.paths.token(&self.profile);
-        let mut f = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let md = f.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
         if !md.file_type().is_file() || md.uid() != unsafe { libc::getuid() } || md.mode() & 0o077 != 0 {
             return Err(format!("{}: refusing a token file that is not a private (0600) file owned by you", path.display()));
@@ -103,13 +99,8 @@ impl Client {
             }
             self.shutdown().map_err(err)?;
         }
-        let log = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.paths.daemon_log(&self.profile))
-            .map_err(|e| err(format!("daemon log: {e}")))?;
+        let log =
+            std::fs::OpenOptions::new().append(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(self.paths.daemon_log(&self.profile)).map_err(|e| err(format!("daemon log: {e}")))?;
         let mut cmd = Command::new(exe);
         cmd.env_clear()
             .envs(crate::child_env(std::env::vars_os()))

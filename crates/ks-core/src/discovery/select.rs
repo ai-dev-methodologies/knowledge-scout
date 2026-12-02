@@ -69,7 +69,11 @@ fn evidence(st: &State, cfg: &SelectionConfig) -> Evidence {
         let count = |m: &mut HashMap<String, (u32, u32)>, k: &Option<String>| {
             if let Some(k) = k.as_deref().filter(|k| !k.is_empty()) {
                 let e = m.entry(k.to_string()).or_default();
-                if d == Decision::Accept { e.0 += 1 } else { e.1 += 1 }
+                if d == Decision::Accept {
+                    e.0 += 1
+                } else {
+                    e.1 += 1
+                }
             }
         };
         count(&mut ev.authors, &c.author);
@@ -171,7 +175,8 @@ pub fn select(st: &State, incoming: &[Incoming], novelty_index: &mut dyn Novelty
             continue;
         }
         let profile = Profile::new(f.topic, ev.exemplars.get(&f.topic.id).map_or(&[][..], Vec::as_slice), cfg.exemplar_weight);
-        let mut docs: Vec<Doc> = st.candidates.values().filter(|c| c.topic == f.topic.id).map(|c| Doc::of(&c.title, c.subtitle.as_deref().unwrap_or(""), &c.tags, c.snippet.as_deref().unwrap_or(""))).collect();
+        let mut docs: Vec<Doc> =
+            st.candidates.values().filter(|c| c.topic == f.topic.id).map(|c| Doc::of(&c.title, c.subtitle.as_deref().unwrap_or(""), &c.tags, c.snippet.as_deref().unwrap_or(""))).collect();
         docs.extend(fresh.iter().filter(|g| g.topic.id == f.topic.id && g.verdict == Verdict::Pass).map(|g| doc_of(g.item)));
         let corpus = Corpus::build(&profile, &docs.iter().collect::<Vec<_>>(), cfg.background_docs);
         profiles.insert(&f.topic.id, (profile, corpus));

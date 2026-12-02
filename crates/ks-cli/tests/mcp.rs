@@ -30,7 +30,10 @@ fn card(id: &str, title: &str, tech: &[&str]) -> Card {
     c
 }
 
-struct Fixture { root: PathBuf, cards: Vec<Card> }
+struct Fixture {
+    root: PathBuf,
+    cards: Vec<Card>,
+}
 impl Fixture {
     fn new(tag: &str) -> Fixture {
         let root = std::env::temp_dir().join(format!("ks-mcp-{}-{tag}", std::process::id()));
@@ -38,11 +41,8 @@ impl Fixture {
         fs::create_dir_all(root.join("cards/topic-a")).unwrap();
         fs::create_dir_all(root.join("vocab")).unwrap();
         fs::write(root.join("vocab/terms.json"), VOCAB).unwrap();
-        let cards = vec![
-            card("a", "Session store notes", &["redis", "ttl", "kafka"]),
-            card("b", "Agent notes", &["redis-stack", "flink", "spark"]),
-            card("c", "Grading notes", &["ttl", "kafka", "spark"]),
-        ];
+        let cards =
+            vec![card("a", "Session store notes", &["redis", "ttl", "kafka"]), card("b", "Agent notes", &["redis-stack", "flink", "spark"]), card("c", "Grading notes", &["ttl", "kafka", "spark"])];
         for c in &cards {
             fs::write(root.join(format!("cards/topic-a/{}.md", c.id)), c.render()).unwrap();
         }
@@ -50,10 +50,14 @@ impl Fixture {
     }
 }
 impl Drop for Fixture {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); }
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
 }
 
-fn vocab_file(f: &Fixture) -> PathBuf { f.root.join("vocab/terms.json") }
+fn vocab_file(f: &Fixture) -> PathBuf {
+    f.root.join("vocab/terms.json")
+}
 
 /// What `ks index rebuild --data <root>` does: fingerprint the files, read the cards that pass validation, build the index
 /// and store the fingerprints.
@@ -67,7 +71,9 @@ fn rebuild_like_the_cli(idx: &mut Index, f: &Fixture) {
 struct Purge(String, String);
 impl Drop for Purge {
     fn drop(&mut self) {
-        if let Ok(mut i) = Index::connect(&self.0, &self.1) { let _ = i.purge(); }
+        if let Ok(mut i) = Index::connect(&self.0, &self.1) {
+            let _ = i.purge();
+        }
     }
 }
 
@@ -76,10 +82,14 @@ type Client = rmcp::service::RunningService<rmcp::RoleClient, ()>;
 async fn connect(data: &Path, extra: &[&str], env: &[(&str, &str)]) -> Client {
     let transport = TokioChildProcess::new(tokio::process::Command::new(env!("CARGO_BIN_EXE_ks")).configure(|c| {
         c.arg("mcp").arg("serve").arg("--data").arg(data).args(extra);
-        for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] { c.env_remove(k); }
+        for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+            c.env_remove(k);
+        }
         // Default to a dead port so a test that forgets its env can never reach whatever else listens on 6379.
         c.env("KS_REDIS_URL", "redis://127.0.0.1:1");
-        for (k, v) in env { c.env(k, v); }
+        for (k, v) in env {
+            c.env(k, v);
+        }
     }))
     .expect("spawn ks mcp serve");
     tokio::time::timeout(Duration::from_secs(30), ().serve(transport)).await.expect("initialize timed out").expect("initialize")
@@ -317,8 +327,12 @@ async fn redis_backend_refuses_every_search_while_the_index_is_stale() {
 fn rebuild_with_the_binary(f: &Fixture, env: &[(&str, &str)]) {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_ks"));
     c.arg("index").arg("rebuild").arg("--data").arg(&f.root);
-    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] { c.env_remove(k); }
-    for (k, v) in env { c.env(k, v); }
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+        c.env_remove(k);
+    }
+    for (k, v) in env {
+        c.env(k, v);
+    }
     let o = c.output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }
@@ -339,9 +353,7 @@ async fn search_and_get_serve_the_same_copy_of_a_duplicate_id() {
     fs::write(f.root.join(format!("cards/topic-z/{}.md", a.id)), copy.render()).unwrap();
     rebuild_with_the_binary(&f, &env);
     let c = connect(&f.root, &[], &env).await;
-    let served = |v: Value| -> Vec<String> {
-        v["candidates"].as_array().unwrap().iter().filter(|x| x["id"] == json!(a.id)).map(|x| x["title"].as_str().unwrap().to_string()).collect()
-    };
+    let served = |v: Value| -> Vec<String> { v["candidates"].as_array().unwrap().iter().filter(|x| x["id"] == json!(a.id)).map(|x| x["title"].as_str().unwrap().to_string()).collect() };
     let search = || call(&c, "ks_search", json!({"terms": ["redis", "ttl"], "query": "x"}));
     let get = || call(&c, "ks_get", json!({"id": a.id}));
 

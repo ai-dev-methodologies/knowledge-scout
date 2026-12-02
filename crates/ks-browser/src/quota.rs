@@ -79,12 +79,7 @@ pub fn load(path: &Path) -> Result<Vec<u64>, String> {
     let mut text = String::new();
     let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
     match opened.and_then(|mut f| f.read_to_string(&mut text)) {
-        Ok(_) => text
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| !l.trim().is_empty())
-            .map(|(i, l)| l.trim().parse().map_err(|_| refuse(format!("line {} is not a timestamp", i + 1))))
-            .collect(),
+        Ok(_) => text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()).map(|(i, l)| l.trim().parse().map_err(|_| refuse(format!("line {} is not a timestamp", i + 1)))).collect(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(refuse(e.to_string())),
     }

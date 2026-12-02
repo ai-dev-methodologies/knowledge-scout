@@ -74,9 +74,7 @@ pub fn check_parent(path: &Path) -> Result<()> {
     match std::fs::metadata(parent) {
         Ok(m) if m.is_dir() => Ok(()),
         Ok(_) => Err(Error::msg(format!("{}: not a directory (the parent of the queue file {})", parent.display(), path.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(Error::msg(format!("{}: directory does not exist (the queue file's parent is not created automatically)", parent.display())))
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::msg(format!("{}: directory does not exist (the queue file's parent is not created automatically)", parent.display()))),
         Err(e) => Err(Error::msg(format!("{}: {e}", parent.display()))),
     }
 }

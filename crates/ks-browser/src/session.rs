@@ -128,10 +128,7 @@ impl Session {
         let frame_id = tree["frameTree"]["frame"]["id"].as_str().ok_or("page snapshot: no main frame")?;
         let world = self.cdp.send_command("Page.createIsolatedWorld", Some(json!({"frameId": frame_id, "worldName": "ks-snapshot"})), Some(&self.page)).await?;
         let context = world["executionContextId"].as_i64().ok_or("page snapshot: no isolated world")?;
-        let r: EvaluateResult = self
-            .cdp
-            .send_command_typed("Runtime.evaluate", json!({"expression": SNAPSHOT_JS, "returnByValue": true, "contextId": context}), Some(&self.page))
-            .await?;
+        let r: EvaluateResult = self.cdp.send_command_typed("Runtime.evaluate", json!({"expression": SNAPSHOT_JS, "returnByValue": true, "contextId": context}), Some(&self.page)).await?;
         if let Some(e) = r.exception_details {
             return Err(format!("page snapshot failed: {}", e.text));
         }

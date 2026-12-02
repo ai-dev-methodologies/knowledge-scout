@@ -232,7 +232,8 @@ impl Linker {
         let mut l = Linker { map: HashMap::new(), facet: HashMap::new(), texts: HashMap::new(), prefixes: HashMap::new() };
         for e in &vocab.terms {
             let extra = aliases.and_then(|a| a.get("terms")).and_then(|t| t.get(&e.term));
-            let list = |k: &str| -> Vec<String> { extra.and_then(|x| x.get(k)).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default() };
+            let list =
+                |k: &str| -> Vec<String> { extra.and_then(|x| x.get(k)).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default() };
             let mut surfaces = vec![opened(&e.term)];
             surfaces.extend(e.aliases.iter().map(|a| opened(a)));
             surfaces.extend(list("ko"));
@@ -380,7 +381,23 @@ mod tests {
         assert_eq!(tokenize(t, false, false), s(&["w:llm", "k:분산", "k:추적", "k:적을", "w:opentelemetry", "k:구현", "k:현하", "k:하기"]));
         assert_eq!(
             tokenize(t, true, true),
-            s(&["w:llm", "k:분산", "p:llm_분산", "k:추적", "k:적을", "t:추적을", "p:분산_추적", "w:opentelemetry", "p:추적_opentelemetry", "k:구현", "k:현하", "k:하기", "t:구현하", "t:현하기", "p:opentelemetry_구현"])
+            s(&[
+                "w:llm",
+                "k:분산",
+                "p:llm_분산",
+                "k:추적",
+                "k:적을",
+                "t:추적을",
+                "p:분산_추적",
+                "w:opentelemetry",
+                "p:추적_opentelemetry",
+                "k:구현",
+                "k:현하",
+                "k:하기",
+                "t:구현하",
+                "t:현하기",
+                "p:opentelemetry_구현"
+            ])
         );
     }
 
@@ -394,7 +411,23 @@ mod tests {
         let t = "p99 latency 2x 감소 gpt-4o vs claude-3.5 benchmarks";
         assert_eq!(
             tokenize(t, true, true),
-            s(&["w:p99", "w:latency", "p:p99_latency", "w:2x", "p:latency_2x", "k:감소", "p:2x_감소", "w:gpt", "p:감소_gpt", "w:4o", "p:gpt_4o", "w:claude", "p:4o_claude", "w:benchmark", "p:claude_benchmark"])
+            s(&[
+                "w:p99",
+                "w:latency",
+                "p:p99_latency",
+                "w:2x",
+                "p:latency_2x",
+                "k:감소",
+                "p:2x_감소",
+                "w:gpt",
+                "p:감소_gpt",
+                "w:4o",
+                "p:gpt_4o",
+                "w:claude",
+                "p:4o_claude",
+                "w:benchmark",
+                "p:claude_benchmark"
+            ])
         );
     }
 

@@ -78,7 +78,12 @@ fn resume_clears_only_on_a_page_that_proves_the_interrupt_is_resolved() {
 fn resume_may_clear_names_a_non_default_profile() {
     use ks_browser::daemon::resume_may_clear;
     use ks_browser::detect::PageSnapshot;
-    let serp = PageSnapshot { url: "https://www.google.com/search?q=redis".into(), title: String::new(), status: 200, html: std::fs::read_to_string(format!("{}/tests/fixtures/serp_basic.html", env!("CARGO_MANIFEST_DIR"))).unwrap() };
+    let serp = PageSnapshot {
+        url: "https://www.google.com/search?q=redis".into(),
+        title: String::new(),
+        status: 200,
+        html: std::fs::read_to_string(format!("{}/tests/fixtures/serp_basic.html", env!("CARGO_MANIFEST_DIR"))).unwrap(),
+    };
     let blank = PageSnapshot { url: "about:blank".into(), title: String::new(), status: 0, html: String::new() };
 
     let why = resume_may_clear(Event::AuthExpired, &serp, "work").unwrap_err();

@@ -29,13 +29,7 @@ impl Drop for Home {
 }
 
 fn ks(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ks"))
-        .args(args)
-        .env("KS_HOME", home)
-        .env("KS_NOTIFY", "0")
-        .env_remove("KS_BROWSER_DAEMON")
-        .output()
-        .unwrap()
+    Command::new(env!("CARGO_BIN_EXE_ks")).args(args).env("KS_HOME", home).env("KS_NOTIFY", "0").env_remove("KS_BROWSER_DAEMON").output().unwrap()
 }
 fn json(o: &Output) -> Value {
     serde_json::from_str(&String::from_utf8_lossy(&o.stdout)).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&o.stdout)))

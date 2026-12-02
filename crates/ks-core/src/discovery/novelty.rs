@@ -34,8 +34,8 @@ pub fn similarity(hits: usize, terms: usize) -> f64 {
 }
 
 pub(crate) const STOPWORDS: &[&str] = &[
-    "the", "and", "for", "with", "you", "your", "how", "what", "why", "when", "are", "was", "from", "this", "that", "into", "its", "our", "can", "use",
-    "using", "not", "but", "all", "new", "one", "two", "via", "about", "more", "most", "than", "will", "should", "could", "would", "have", "has",
+    "the", "and", "for", "with", "you", "your", "how", "what", "why", "when", "are", "was", "from", "this", "that", "into", "its", "our", "can", "use", "using", "not", "but", "all", "new", "one",
+    "two", "via", "about", "more", "most", "than", "will", "should", "could", "would", "have", "has",
 ];
 
 /// The query terms of an article: distinct words of three or more characters, stopwords removed, at most

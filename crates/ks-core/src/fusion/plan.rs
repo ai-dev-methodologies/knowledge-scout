@@ -117,7 +117,11 @@ pub fn plan_query(l: &Linker, vocab: &Vocab, query: &str, terms: Option<&[String
                 pair.push(fnv1a32(&t));
             } else {
                 let x = toks.get(&t);
-                if key == 0 { x.wq = 1.0 } else { x.wt = 1.0 }
+                if key == 0 {
+                    x.wq = 1.0
+                } else {
+                    x.wt = 1.0
+                }
             }
         }
     };
@@ -217,7 +221,11 @@ pub fn expand_plan(plan: &mut Plan, row_of: impl Fn(u32) -> Option<TokenRow>) {
         if !(w > 0.0) {
             continue;
         }
-        if x.lat { lat += w } else { han += w }
+        if x.lat {
+            lat += w
+        } else {
+            han += w
+        }
         let g = w * x.idf;
         if !(g > 0.0) {
             continue;
@@ -379,7 +387,8 @@ mod tests {
     fn zero_association_scores_give_zero_weights_not_nan() {
         // the JS divides by the best vote (0 here) and gets NaN, which then drops the query's own token from the first
         // stage; this engine gives weight 0 instead and keeps the own token's clause
-        let mut plan = Plan { toks: vec![Tok { h: 10, wq: 1.0, wt: 0.0, wa: 0.0, wx: 0.0, lat: true, idf: 2.0 }], vterms: vec![], tri: vec![], pair: vec![], en: 1.0, q_len: 1, has_terms: false, xs: 0.0 };
+        let mut plan =
+            Plan { toks: vec![Tok { h: 10, wq: 1.0, wt: 0.0, wa: 0.0, wx: 0.0, lat: true, idf: 2.0 }], vterms: vec![], tri: vec![], pair: vec![], en: 1.0, q_len: 1, has_terms: false, xs: 0.0 };
         expand_plan(&mut plan, |h| if h == 10 { Some(TokenRow { k: vec![(10, 0.0, 1.5), (20, 0.0, 1.2)], v: vec![(30, 0.0, 2.0)] }) } else { None });
         assert!(plan.toks.iter().all(|t| t.wx == 0.0), "{:?}", plan.toks);
         assert!(plan.vterms.iter().all(|v| v.w == 0.0));

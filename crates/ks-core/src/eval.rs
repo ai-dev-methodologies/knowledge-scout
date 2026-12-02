@@ -227,11 +227,8 @@ pub fn build_report(engine: &str, golden: &Golden, k: usize, depth: usize, runs:
         let ranked = &run.ranked[..run.ranked.len().min(depth)];
         let rel = &g.relevant;
         let deduped = dedupe(ranked);
-        let metrics = BTreeMap::from([
-            (names[0].clone(), r6(recall_at_k(ranked, rel, k))),
-            (names[1].clone(), r6(reciprocal_rank(ranked, rel))),
-            (names[2].clone(), r6(ndcg_at_k(ranked, rel, NDCG_K))),
-        ]);
+        let metrics =
+            BTreeMap::from([(names[0].clone(), r6(recall_at_k(ranked, rel, k))), (names[1].clone(), r6(reciprocal_rank(ranked, rel))), (names[2].clone(), r6(ndcg_at_k(ranked, rel, NDCG_K)))]);
         let ranks = rel.keys().map(|id| (id.clone(), deduped.iter().position(|x| x == id).map(|i| i + 1))).collect();
         queries.push(QueryScore { qid: run.qid.clone(), qtype: g.qtype.clone(), relevant: rel.len(), metrics, first_relevant_rank: first_relevant_rank(ranked, rel), ranks });
     }
@@ -335,7 +332,8 @@ pub fn compare(baseline: &Report, current: &Report, tolerance: f64) -> Result<Co
     for (b, c) in baseline.queries.iter().zip(&current.queries) {
         let changes: Vec<MetricChange> = b.metrics.iter().filter_map(|(m, bv)| c.metrics.get(m).filter(|cv| **cv < bv - EPS).map(|cv| change(m, *bv, *cv))).collect();
         let key = |r: &Option<usize>| r.unwrap_or(usize::MAX);
-        let rank_moves: Vec<RankMove> = b.ranks.iter().filter_map(|(id, br)| c.ranks.get(id).filter(|cr| key(cr) > key(br)).map(|cr| RankMove { id: id.clone(), baseline: *br, current: *cr })).collect();
+        let rank_moves: Vec<RankMove> =
+            b.ranks.iter().filter_map(|(id, br)| c.ranks.get(id).filter(|cr| key(cr) > key(br)).map(|cr| RankMove { id: id.clone(), baseline: *br, current: *cr })).collect();
         if !changes.is_empty() {
             worse.push(QueryDiff { qid: b.qid.clone(), changes, rank_moves });
         }

@@ -202,18 +202,8 @@ pub fn rank_entries(entries: &[&Entry], terms: &QueryTerms, limit: usize, df: &d
         let rarest = matched.iter().map(|t| df(t)).min().unwrap_or(usize::MAX);
         ranked.push(Ranked { e, matched, hits, rarest });
     }
-    ranked.sort_by(|x, y| {
-        y.matched.len().cmp(&x.matched.len())
-            .then(y.hits.len().cmp(&x.hits.len()))
-            .then(x.rarest.cmp(&y.rarest))
-            .then_with(|| js_cmp(&x.e.card.card_key, &y.e.card.card_key))
-    });
-    ranked
-        .into_iter()
-        .take(limit)
-        .enumerate()
-        .map(|(i, r)| Found { card: r.e.card.clone(), matched_terms: r.matched, text_hits: r.hits, rank: i + 1 })
-        .collect()
+    ranked.sort_by(|x, y| y.matched.len().cmp(&x.matched.len()).then(y.hits.len().cmp(&x.hits.len())).then(x.rarest.cmp(&y.rarest)).then_with(|| js_cmp(&x.e.card.card_key, &y.e.card.card_key)));
+    ranked.into_iter().take(limit).enumerate().map(|(i, r)| Found { card: r.e.card.clone(), matched_terms: r.matched, text_hits: r.hits, rank: i + 1 }).collect()
 }
 
 /// Candidate pool = cards with `skip_reason` null, ranked as described on [`rank_entries`].

@@ -7,9 +7,15 @@ const DOC: &str = r#"{"version":1,"terms":[
  {"term":"agent","facet":"domain","aliases":[]}
 ]}"#;
 
-fn v() -> Vocab { Vocab::from_json(DOC, "t.json").unwrap() }
-fn r(t: &str, f: Facet) -> Option<Resolved> { Some(Resolved { term: t.into(), facet: f }) }
-fn err(src: &str) -> String { Vocab::from_json(src, "t.json").unwrap_err().to_string() }
+fn v() -> Vocab {
+    Vocab::from_json(DOC, "t.json").unwrap()
+}
+fn r(t: &str, f: Facet) -> Option<Resolved> {
+    Some(Resolved { term: t.into(), facet: f })
+}
+fn err(src: &str) -> String {
+    Vocab::from_json(src, "t.json").unwrap_err().to_string()
+}
 
 #[test]
 fn normalize_term_basic() {
@@ -110,11 +116,6 @@ fn load_dispatches_on_extension() {
 #[test]
 fn classify_terms_buckets_dedupe_and_new_terms() {
     let got = v().classify_terms(&["redis", "Redis Stack", "llm-as-a-judge", "agents", "New Thing", "new_thing", ""]);
-    assert_eq!(got, Classified {
-        entities: vec!["redis".into()],
-        techniques: vec!["llm-as-judge".into()],
-        domains: vec!["agent".into()],
-        new_terms: vec!["new-thing".into()],
-    });
+    assert_eq!(got, Classified { entities: vec!["redis".into()], techniques: vec!["llm-as-judge".into()], domains: vec!["agent".into()], new_terms: vec!["new-thing".into()] });
     assert_eq!(v().classify_terms::<&str>(&[]), Classified::default());
 }

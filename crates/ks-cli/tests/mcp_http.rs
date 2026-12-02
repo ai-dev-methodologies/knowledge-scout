@@ -591,7 +591,8 @@ fn auth_missing_wrong_revoked_is_401() {
     let revoked = format!("Bearer {key}");
     let basic = format!("Basic {other}");
     let bare = other.clone();
-    let cases: [&[(&str, &str)]; 6] = [&[], &[("Authorization", wrong.as_str())], &[("Authorization", revoked.as_str())], &[("Authorization", basic.as_str())], &[("Authorization", bare.as_str())], &[("Authorization", "Bearer ")]];
+    let cases: [&[(&str, &str)]; 6] =
+        [&[], &[("Authorization", wrong.as_str())], &[("Authorization", revoked.as_str())], &[("Authorization", basic.as_str())], &[("Authorization", bare.as_str())], &[("Authorization", "Bearer ")]];
     for h in cases {
         let resp = s.conn().post(&s.host(), h, &init);
         assert_eq!(resp.status, 401, "{h:?}: {}", resp.body);
@@ -860,13 +861,7 @@ fn concurrent_search_and_list_complete() {
     let handles: Vec<_> = (0..20)
         .map(|i| {
             let s = s.clone();
-            std::thread::spawn(move || {
-                if i % 2 == 0 {
-                    !ids(&search(&s, None, &["redis"], "")).is_empty()
-                } else {
-                    tool_names(&s, None).0.len() == 2
-                }
-            })
+            std::thread::spawn(move || if i % 2 == 0 { !ids(&search(&s, None, &["redis"], "")).is_empty() } else { tool_names(&s, None).0.len() == 2 })
         })
         .collect();
     for h in handles {

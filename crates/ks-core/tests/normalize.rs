@@ -66,7 +66,7 @@ fn js_helpers() {
     assert_eq!(js_trim("\u{feff} x\u{a0}"), "x");
     assert_eq!(js_trim("\u{85}x"), "\u{85}x"); // NEL is not JS whitespace
     assert_eq!(js_len("a😀"), 3); // UTF-16 units
-    // UTF-16 code-unit order: U+FF5E (BMP) sorts after U+1F600 (surrogate pair D83D..), unlike UTF-8 byte order.
+                                  // UTF-16 code-unit order: U+FF5E (BMP) sorts after U+1F600 (surrogate pair D83D..), unlike UTF-8 byte order.
     assert_eq!(js_cmp("\u{ff5e}", "\u{1f600}"), Ordering::Greater);
     assert_eq!(js_cmp("a", "b"), Ordering::Less);
     assert_eq!(js_cmp("a", "a"), Ordering::Equal);

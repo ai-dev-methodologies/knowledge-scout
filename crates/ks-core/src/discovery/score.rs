@@ -166,12 +166,7 @@ pub fn novelty(max_similarity: Option<f64>, neutral: f64, bonus: f64) -> f64 {
 /// none. `covered` counts human-accepted articles per subtopic.
 pub fn gap_bonus(topic: &Topic, doc: &Doc, covered: &BTreeMap<String, u32>, bonus: f64) -> f64 {
     let max = topic.subtopics.iter().map(|s| covered.get(&s.id).copied().unwrap_or(0)).max().unwrap_or(0).max(1) as f64;
-    topic
-        .subtopics
-        .iter()
-        .filter(|s| s.keywords.iter().any(|k| doc.tf(&tokenize(k)) > 0.0))
-        .map(|s| bonus * (1.0 - covered.get(&s.id).copied().unwrap_or(0) as f64 / max))
-        .fold(0.0, f64::max)
+    topic.subtopics.iter().filter(|s| s.keywords.iter().any(|k| doc.tf(&tokenize(k)) > 0.0)).map(|s| bonus * (1.0 - covered.get(&s.id).copied().unwrap_or(0) as f64 / max)).fold(0.0, f64::max)
 }
 
 /// The subtopics of `topic` an article matches.

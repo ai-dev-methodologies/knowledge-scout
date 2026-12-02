@@ -165,14 +165,7 @@ pub fn serve(cfg: DaemonConfig) -> Result<(), String> {
 
         let pending = load_pending(p, &cfg.profile);
         let (stop, mut stopped) = watch::channel(false);
-        let d = Arc::new(Daemon {
-            state: Mutex::new(new_state(&cfg, pending)),
-            cfg: cfg.clone(),
-            token: token.clone(),
-            exe,
-            last_activity: std::sync::Mutex::new(Instant::now()),
-            stop,
-        });
+        let d = Arc::new(Daemon { state: Mutex::new(new_state(&cfg, pending)), cfg: cfg.clone(), token: token.clone(), exe, last_activity: std::sync::Mutex::new(Instant::now()), stop });
         loop {
             let idle_at = *d.last_activity.lock().expect("activity lock") + cfg.idle;
             tokio::select! {
@@ -282,15 +275,7 @@ impl Daemon {
     }
 
     fn record(&self, mode: Mode, event: Option<Event>, query_index: Option<usize>, result: &str, reason: &str) {
-        let e = LogEntry {
-            ts: utc_now(),
-            event,
-            profile: self.cfg.profile.clone(),
-            mode: mode.as_str().into(),
-            query_index,
-            result: result.into(),
-            reason: reason.into(),
-        };
+        let e = LogEntry { ts: utc_now(), event, profile: self.cfg.profile.clone(), mode: mode.as_str().into(), query_index, result: result.into(), reason: reason.into() };
         if let Err(e) = append_log(&self.cfg.paths, &e) {
             log(&format!("events.log write failed: {e}"));
         }
@@ -563,15 +548,8 @@ pub fn profile_in_use(profile: &str) -> String {
 /// `ks auth google` while its sign-in window runs, and `ks auth logout` while it deletes the
 /// profile, so none of them can run while another does. The run directory must exist.
 pub fn lock_profile(paths: &crate::paths::Paths, profile: &str) -> Result<std::fs::File, String> {
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(paths.lock(profile))
-        .map_err(|e| format!("lock file: {e}"))?;
+    let lock =
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(paths.lock(profile)).map_err(|e| format!("lock file: {e}"))?;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(profile_in_use(profile));
     }

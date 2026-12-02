@@ -13,12 +13,19 @@ fn base(id: &str) -> Card {
     c.limits = "한계 설명 한 줄입니다 열 자 이상.".into();
     c
 }
-fn kw(mut c: Card, t: &[&str]) -> Card { c.tech_keywords = t.iter().map(|s| s.to_string()).collect(); c }
-fn title(mut c: Card, t: &str) -> Card { c.title = Some(t.into()); c }
+fn kw(mut c: Card, t: &[&str]) -> Card {
+    c.tech_keywords = t.iter().map(|s| s.to_string()).collect();
+    c
+}
+fn title(mut c: Card, t: &str) -> Card {
+    c.title = Some(t.into());
+    c
+}
 
 fn cards() -> Vec<Card> {
     let mut d = title(base("d"), "Expiry notes");
-    d.reusable_elements = vec![ks_core::card::Element { term: "TTL".into(), kind: "method".into(), desc: "만료 시간을 갱신한다 열 자 이상".into(), anchor: "anchor text".into(), requires: None }];
+    d.reusable_elements =
+        vec![ks_core::card::Element { term: "TTL".into(), kind: "method".into(), desc: "만료 시간을 갱신한다 열 자 이상".into(), anchor: "anchor text".into(), requires: None }];
     let mut e = title(base("e"), "Streaming notes");
     e.limits = "Needs a short TTL to be useful.".into();
     vec![
@@ -32,13 +39,17 @@ fn cards() -> Vec<Card> {
     ]
 }
 fn vocab() -> Vocab {
-    Vocab::from_json(r#"{"version":1,"terms":[
+    Vocab::from_json(
+        r#"{"version":1,"terms":[
       {"term":"redis","facet":"entity","aliases":["redis-stack"]},
       {"term":"ttl","facet":"technique","aliases":[]},
       {"term":"agent-memory","facet":"domain","aliases":[]},
       {"term":"llm-as-judge","facet":"technique","aliases":["llm-judge"]},
       {"term":"langchain","facet":"entity","aliases":["langchainjs"]},
-      {"term":"kafka","facet":"entity","aliases":[]},{"term":"flink","facet":"entity","aliases":[]},{"term":"spark","facet":"entity","aliases":[]}]}"#, "t").unwrap()
+      {"term":"kafka","facet":"entity","aliases":[]},{"term":"flink","facet":"entity","aliases":[]},{"term":"spark","facet":"entity","aliases":[]}]}"#,
+        "t",
+    )
+    .unwrap()
 }
 fn queries() -> Vec<Query> {
     vec![
@@ -46,8 +57,12 @@ fn queries() -> Vec<Query> {
         Query { qid: "Q2".into(), query: "a LangChainJS tips x".into(), terms: None },
     ]
 }
-fn run(limit: usize) -> Vec<QueryResult> { collect(&cards(), &vocab(), &queries(), limit) }
-fn keys(q: &QueryResult) -> Vec<&str> { q.candidates.iter().map(|c| c.card_key.as_str()).collect() }
+fn run(limit: usize) -> Vec<QueryResult> {
+    collect(&cards(), &vocab(), &queries(), limit)
+}
+fn keys(q: &QueryResult) -> Vec<&str> {
+    q.candidates.iter().map(|c| c.card_key.as_str()).collect()
+}
 
 #[test]
 fn output_shape_and_scope_count() {
@@ -56,7 +71,10 @@ fn output_shape_and_scope_count() {
     assert_eq!(res[0].scope.l1_cards, 7);
     // Field order is part of the output contract (same as the node collector).
     let s = serde_json::to_string(&res[0]).unwrap();
-    assert!(s.starts_with(r#"{"qid":"Q1","scope":{"l1_cards":7},"candidates":[{"card_key":"k-a","path":"p/a.md","title":"Session store notes","matched_terms":["redis","ttl"],"text_hits":[],"rank":1},"#), "{s}");
+    assert!(
+        s.starts_with(r#"{"qid":"Q1","scope":{"l1_cards":7},"candidates":[{"card_key":"k-a","path":"p/a.md","title":"Session store notes","matched_terms":["redis","ttl"],"text_hits":[],"rank":1},"#),
+        "{s}"
+    );
 }
 
 #[test]
@@ -150,13 +168,19 @@ fn empty_result_when_nothing_matches() {
 }
 
 #[test]
-fn deterministic() { assert_eq!(run(40), run(40)); }
+fn deterministic() {
+    assert_eq!(run(40), run(40));
+}
 
 #[test]
 fn ties_use_utf16_code_unit_order_for_card_key() {
     // U+FF5E (BMP) sorts AFTER U+1F600 in UTF-16 order but BEFORE it in UTF-8 byte order.
-    let mut x = base("x"); x.card_key = "k-\u{ff5e}".into(); x.title = Some("zzmark".into());
-    let mut y = base("y"); y.card_key = "k-\u{1f600}".into(); y.title = Some("zzmark".into());
+    let mut x = base("x");
+    x.card_key = "k-\u{ff5e}".into();
+    x.title = Some("zzmark".into());
+    let mut y = base("y");
+    y.card_key = "k-\u{1f600}".into();
+    y.title = Some("zzmark".into());
     let q = vec![Query { qid: "U".into(), query: "x".into(), terms: Some(vec!["zzmark".into()]) }];
     let res = collect(&[x, y], &vocab(), &q, 40);
     assert_eq!(keys(&res[0]), ["k-\u{1f600}", "k-\u{ff5e}"]);

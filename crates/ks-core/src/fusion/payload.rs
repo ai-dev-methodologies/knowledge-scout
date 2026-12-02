@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(f32_to_f16(70000.0), 0x7c00);
         assert_eq!(f32_to_f16(1e-8), 0);
         assert_eq!(f32_to_f16(6.0e-8), 0x0001); // smallest subnormal, rounded up
-        // 1 + 2^-11 is exactly between 1 and the next half (1 + 2^-10): ties to even -> 1
+                                                // 1 + 2^-11 is exactly between 1 and the next half (1 + 2^-10): ties to even -> 1
         assert_eq!(f32_to_f16(1.0 + 1.0 / 2048.0), 0x3c00);
         // 1 + 3 * 2^-11 is between 1 + 2^-10 (odd) and 1 + 2^-9 (even): ties to even -> 1 + 2^-9
         assert_eq!(f32_to_f16(1.0 + 3.0 / 2048.0), 0x3c02);
@@ -335,16 +335,7 @@ mod tests {
     #[test]
     fn payload_layout_round_trips() {
         let doc = Doc {
-            fields: vec![
-                vec!["w:redis".into(), "w:redis".into(), "t:abc".into()],
-                vec![],
-                vec!["w:cache".into()],
-                vec![],
-                vec![],
-                vec![],
-                vec!["k:캐시".into(), "k:캐시".into()],
-                vec![],
-            ],
+            fields: vec![vec!["w:redis".into(), "w:redis".into(), "t:abc".into()], vec![], vec!["w:cache".into()], vec![], vec![], vec![], vec!["k:캐시".into(), "k:캐시".into()], vec![]],
             vterms: vec![("redis".into(), 0), ("caching".into(), 2)],
             evidence: 3,
             long_len: 1234,

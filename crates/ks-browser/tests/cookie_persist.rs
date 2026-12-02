@@ -21,10 +21,7 @@ fn serve_local() -> (String, Arc<Mutex<Vec<(String, String)>>>) {
             let n = s.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
             let path = req.split_whitespace().nth(1).unwrap_or_default().to_string();
-            let cookie = req
-                .lines()
-                .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.trim().to_string()))
-                .unwrap_or_default();
+            let cookie = req.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.trim().to_string())).unwrap_or_default();
             log.lock().unwrap().push((path.clone(), cookie));
             let set = if path == "/set" { "Set-Cookie: ks_keep=yes; Max-Age=86400; Path=/\r\n" } else { "" };
             let body = "<html><head><title>local</title></head><body>local</body></html>";
