@@ -2,6 +2,16 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Verification evidence for a release (commit, CI run, review verdict) goes in the GitHub Release notes, not in this file.
 
+## [Unreleased]
+
+### Added
+- `ks eval --golden <file> [--k 10] [--format text|json|markdown] [--baseline <file>] [--tolerance 0.02]`: recall@k, MRR and nDCG@10 per query and as a macro average (also by query type), plus latency p50/p95. With `--baseline` it lists the queries that got worse and exits 1 when a macro metric fell by more than the tolerance. `--engine fusion|both` scores `ks fusion` on the same golden file and compares the two, and skips with a message when there is no fusion index. See [docs/eval.md](docs/eval.md).
+- The sample pool's golden set grows from 10 to 40 queries (title, concept, Korean, English, multi-term, hard-negative and cross-lingual) with graded labels. Every label carries a phrase quoted from the card, and a test checks the quote is in the card. `examples/sample-data/baseline.json` and `BASELINE.md` hold the current scores.
+- A CI job `eval` builds the sample index in the CI Redis and fails when `ks eval` finds a regression against the committed baseline.
+
+### Changed
+- The golden query format (`examples/sample-data/queries.json`) gains `type`, `partial` (grade 1 labels), `evidence` and `decoy`. `top` is asserted only for the queries that carry it. G05's second card is now a `partial` label.
+
 ## [0.3.0] - 2026-11-17
 
 ### Added
