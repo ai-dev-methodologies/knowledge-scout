@@ -323,11 +323,11 @@ impl Linker {
         for i in 0..found.len() {
             let (mp, me) = (found[i].p, found[i].e);
             let mut inside = false;
-            for j in 0..found.len() {
-                if found[j].p > mp {
+            for (j, fj) in found.iter().enumerate() {
+                if fj.p > mp {
                     break;
                 }
-                if j != i && found[j].e >= me && found[j].e - found[j].p > me - mp {
+                if j != i && fj.e >= me && fj.e - fj.p > me - mp {
                     inside = true;
                     break;
                 }

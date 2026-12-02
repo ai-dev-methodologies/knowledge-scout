@@ -154,7 +154,7 @@ fn read_vectors(path: &Path) -> Result<(HashMap<String, Vec<f32>>, usize)> {
     let mut refused = 0;
     for r in b.chunks_exact(rec) {
         let id = std::str::from_utf8(&r[..16]).context("vector file: card id is not ASCII")?.to_string();
-        let v: Vec<f32> = r[16..].chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect();
+        let v: Vec<f32> = r[16..].as_chunks::<2>().0.iter().map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect();
         if vector_ok(&v, DIM) {
             out.insert(id, v);
         } else {

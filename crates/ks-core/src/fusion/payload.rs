@@ -44,9 +44,7 @@ pub fn encode_payload(doc: &Doc, idfq: impl Fn(u32) -> u8) -> Result<Vec<u8>> {
             }
             len[f] += 1;
             let row = tf.entry(h).or_insert([0; NF]);
-            if row[f] < 255 {
-                row[f] += 1;
-            }
+            row[f] = row[f].saturating_add(1);
         }
     }
     let mut toks: Vec<(u32, [u8; NF])> = tf.into_iter().collect();
@@ -265,7 +263,7 @@ pub fn from_f16_bytes(b: &[u8], dim: usize) -> Option<Vec<f32>> {
     if b.len() != dim * 2 {
         return None;
     }
-    let mut v: Vec<f32> = b.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect();
+    let mut v: Vec<f32> = b.as_chunks::<2>().0.iter().map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect();
     if !v.iter().all(|x| x.is_finite()) {
         return None;
     }

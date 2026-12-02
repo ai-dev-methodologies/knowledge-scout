@@ -121,7 +121,7 @@ impl Embedder for CacheEmbedder {
             .map(|t| {
                 let f = self.dir.join(format!("{}.f32", hex::encode(Sha256::digest(t.as_bytes()))));
                 let b = std::fs::read(&f).map_err(|_| format!("query vector not in the cache ({})", f.display()))?;
-                let v: Vec<f32> = b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                let v: Vec<f32> = b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
                 if b.len() % 4 != 0 || !v.iter().all(|x| x.is_finite()) {
                     return Err(format!("query vector cache: {} is not a finite float32 vector", f.display()));
                 }

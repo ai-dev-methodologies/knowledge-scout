@@ -16,6 +16,7 @@ pub fn by_score(s: &[f32], keys: &[String]) -> Vec<usize> {
 
 /// The order of the candidates under ranker `r` (at most `limit` row indices) and the final score of every row.
 /// `q`: the query vector (required by an embedding ranker); `vecs`: the candidates' stored vectors.
+#[allow(clippy::too_many_arguments)] // eight borrowed inputs from its one caller (redis.rs); a struct for one call site would only rename them
 pub fn rank_unified(r: &Ranker, avg: &[f64; NF], plan: &Plan, payloads: &[Payload], keys: &[String], limit: usize, q: Option<&[f32]>, vecs: &[Option<Vec<f32>>]) -> Result<(Vec<usize>, Vec<f32>)> {
     let mut rows = feature_rows(avg, plan, payloads);
     if r.uses_dense {

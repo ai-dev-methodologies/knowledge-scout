@@ -282,8 +282,8 @@ pub fn write_index(con: &mut Connection, prefix: &str, idx: &BuiltIndex, src: &B
     }
     let mut create = redis::cmd("FT.CREATE");
     create.arg(format!("{prefix}idx")).arg("ON").arg("HASH").arg("PREFIX").arg(1).arg(format!("{prefix}c:")).arg("NOOFFSETS").arg("STOPWORDS").arg(0).arg("SCHEMA");
-    for f in 0..NF {
-        create.arg(format!("f{f}")).arg("TEXT").arg("NOSTEM").arg("WEIGHT").arg(STAGE1_W[f]);
+    for (f, w) in STAGE1_W.iter().enumerate() {
+        create.arg(format!("f{f}")).arg("TEXT").arg("NOSTEM").arg("WEIGHT").arg(*w);
     }
     create.arg("v").arg("TEXT").arg("NOSTEM").arg("WEIGHT").arg(STAGE1_VT);
     if let Some((_, w)) = &src.enrich {
@@ -470,7 +470,8 @@ impl Searcher {
         expand_plan(&mut plan, |h| table.get(&h).map(|x| x.1.clone()));
         let t2 = Instant::now();
         // (id, key, title, scope, payload, vector)
-        let mut cand: Vec<(String, String, String, String, Payload, Option<Vec<f32>>)> = vec![];
+        type Cand = (String, String, String, String, Payload, Option<Vec<f32>>);
+        let mut cand: Vec<Cand> = vec![];
         if let Some(q) = stage1_string(&stage1_query(&plan)) {
             let mut cmd = redis::cmd("FT.SEARCH");
             cmd.arg(format!("{}idx", self.prefix)).arg(q).arg("SCORER").arg("BM25STD").arg("RETURN");

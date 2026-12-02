@@ -76,8 +76,8 @@ pub fn dense_rows(q: &[f32], vecs: &[Option<Vec<f32>>], rows: &mut Rows) -> bool
         rows.set(d, E_RR, 1.0 / (9.0 + rank[d] as f64));
     }
     let mu_rank = rank_of(mu);
-    for d in 0..m {
-        if vecs[d].is_none() {
+    for (d, v) in vecs.iter().enumerate() {
+        if v.is_none() {
             rows.set(d, E_COS, mu);
             rows.set(d, E_Z, 0.0);
             rows.set(d, E_RR, 1.0 / (9.0 + mu_rank as f64));
@@ -107,8 +107,8 @@ pub fn neighbour_index(vecs: &[Option<Vec<f32>>]) -> Vec<i32> {
     };
     for d in 0..m {
         let Some(vd) = &vecs[d] else { continue };
-        for e in d + 1..m {
-            if let Some(ve) = &vecs[e] {
+        for (e, ve) in vecs.iter().enumerate().skip(d + 1) {
+            if let Some(ve) = ve {
                 let c = dot(vd, ve);
                 offer(d, c, e);
                 offer(e, c, d);
@@ -172,8 +172,8 @@ pub fn neighbour_rows(vecs: &[Option<Vec<f32>>], rows: &mut Rows, nbr: &[i32]) {
         }
     }
     let sd = (v / if k == 0 { 1.0 } else { k as f64 }).sqrt();
-    for d in 0..m {
-        let x = if nnv[d].is_nan() { mu } else { nnv[d] as f64 };
+    for (d, &n) in nnv.iter().enumerate() {
+        let x = if n.is_nan() { mu } else { n as f64 };
         rows.set(d, E_NN, x);
         rows.set(d, E_NN_Z, if sd > 1e-9 { clamp_z((x - mu) / sd) } else { 0.0 });
     }

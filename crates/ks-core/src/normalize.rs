@@ -99,7 +99,7 @@ fn ymd(y: u32, m: u32, d: u32) -> Option<String> {
     if y < 100 || !(1..=12).contains(&m) || d < 1 {
         return None;
     }
-    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let leap = (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
     let dim = match m {
         2 => {
             if leap {

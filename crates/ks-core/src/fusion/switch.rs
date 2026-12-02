@@ -291,7 +291,7 @@ pub fn begin_path(sw: &Switch, rankers: &Rankers, mode: usize, vector_share: f64
     if sw.mode == Mode::Off {
         return Ok(sw.begin(query));
     }
-    if !(vector_share > 0.0) {
+    if vector_share.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         if sw.mode == Mode::On {
             return Err(Error::msg("fusion: the embedding switch is on but the index holds no vectors"));
         }

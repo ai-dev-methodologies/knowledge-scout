@@ -165,7 +165,7 @@ impl Drop for Server {
 fn try_serve(data: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Server, (Option<i32>, String)> {
     let mut c = Command::new(env!("CARGO_BIN_EXE_ks"));
     c.arg("mcp").arg("serve").arg("--data").arg(data);
-    if !args.iter().any(|a| *a == "--http") {
+    if !args.contains(&"--http") {
         c.args(["--http", "127.0.0.1:0"]);
     }
     c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());

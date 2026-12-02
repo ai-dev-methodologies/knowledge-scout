@@ -102,10 +102,10 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && token.starts_with(KEY_PREFIX) && token.len() <= MAX_KEY_LEN).then_some(token)
 }
 
-async fn authenticate(store: Arc<dyn AuthStore>, h: &HeaderMap, min: Role) -> Result<KeyMeta, Response<Body>> {
-    let unauthorized = || plain(StatusCode::UNAUTHORIZED, "Unauthorized: send Authorization: Bearer <key> with a valid key\n");
+async fn authenticate(store: Arc<dyn AuthStore>, h: &HeaderMap, min: Role) -> Result<KeyMeta, Box<Response<Body>>> {
+    let unauthorized = || Box::new(plain(StatusCode::UNAUTHORIZED, "Unauthorized: send Authorization: Bearer <key> with a valid key\n"));
     let hash = key_hash(bearer(h).ok_or_else(unauthorized)?);
-    let unavailable = || plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable: the key store cannot be read\n");
+    let unavailable = || Box::new(plain(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable: the key store cannot be read\n"));
     let meta = match tokio::task::spawn_blocking(move || store.lookup(&hash)).await {
         Ok(Ok(Some(m))) if m.active() => m,
         Ok(Ok(_)) => return Err(unauthorized()),
@@ -119,7 +119,7 @@ async fn authenticate(store: Arc<dyn AuthStore>, h: &HeaderMap, min: Role) -> Re
         }
     };
     if meta.role < min {
-        return Err(plain(StatusCode::FORBIDDEN, "Forbidden: this key's role is below the server's minimum role\n"));
+        return Err(Box::new(plain(StatusCode::FORBIDDEN, "Forbidden: this key's role is below the server's minimum role\n")));
     }
     Ok(meta)
 }
@@ -162,7 +162,7 @@ where
             Ok(m) => (m.id, m.role),
             Err(r) => {
                 log("-", "-", "-", "-", r.status());
-                return r;
+                return *r;
             }
         },
     };

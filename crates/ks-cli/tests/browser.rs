@@ -225,25 +225,27 @@ const HOLD_LOCK: &str = "KS_TEST_HOLD_PROFILE_LOCK";
 struct LockHolder(Child);
 impl LockHolder {
     fn start(home: &Path, test: &str) -> LockHolder {
-        let mut c = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--nocapture", "--test-threads=1"])
-            .env(HOLD_LOCK, home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut h = LockHolder(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--nocapture", "--test-threads=1"])
+                .env(HOLD_LOCK, home)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
         // the marker comes on stderr: the test harness writes its own progress to stdout
-        let mut err = std::io::BufReader::new(c.stderr.take().unwrap());
+        let mut err = std::io::BufReader::new(h.0.stderr.take().unwrap());
         let mut seen = String::new();
         loop {
             let mut line = String::new();
+            // at end of output the holder has exited; dropping `h` while panicking reaps it
             if std::io::BufRead::read_line(&mut err, &mut line).unwrap() == 0 {
-                let _ = c.wait();
                 panic!("the lock holder exited without the lock: {seen}");
             }
             if line == "lock held\n" {
-                return LockHolder(c);
+                return h;
             }
             seen.push_str(&line);
         }

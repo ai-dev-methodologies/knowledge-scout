@@ -403,7 +403,8 @@ pub fn feedback_of(p: &[Payload], w: &[f32], top: &[usize], own: &HashSet<u32>, 
     let m = p.len();
     let (mut f, mut head, mut v) = (vec![0f32; m], vec![0f32; m], vec![0f32; m]);
     let mass = top.iter().fold(0f64, |a, &d| a + w[d] as f64);
-    let (mut rt, mut rv): (HashMap<u32, (f64, f64)>, HashMap<u32, (f64, f64)>) = (HashMap::new(), HashMap::new());
+    type Assoc = HashMap<u32, (f64, f64)>;
+    let (mut rt, mut rv): (Assoc, Assoc) = (HashMap::new(), HashMap::new());
     let (mut rt_order, mut rv_order) = (vec![], vec![]);
     if mass > 0.0 {
         for &d in top {
@@ -642,7 +643,7 @@ pub fn feature_rows(avg: &[f64; NF], plan: &Plan, p: &[Payload]) -> Rows {
         let mut seen: HashMap<u32, f64> = HashMap::new();
         for v in &plan.vterms {
             let Some(at) = q.vhash.iter().position(|&h| h == v.h) else { continue };
-            if !(v.idf > 0.0) {
+            if v.idf.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
                 continue;
             }
             if v.src == Src::X {
@@ -668,8 +669,8 @@ pub fn feature_rows(avg: &[f64; NF], plan: &Plan, p: &[Payload]) -> Rows {
             }
         }
         rows.set(d, Q_F, div(fq, iq));
-        for f in 0..NF {
-            rows.set(d, Q_TITLE + f, div(qf[f], iq));
+        for (f, &x) in qf.iter().enumerate() {
+            rows.set(d, Q_TITLE + f, div(x, iq));
         }
         rows.set(d, Q_COV, div(cq, iq));
         rows.set(d, Q_COV_SHORT, div(cqs, iq));
@@ -775,12 +776,12 @@ pub fn add_model_feedback(avg: &[f64; NF], plan: &Plan, p: &[Payload], rows: &mu
         v += x * x;
     }
     let sd = (v / if m == 0 { 1.0 } else { m as f64 }).sqrt();
-    for d in 0..m {
+    for (d, &s) in scores.iter().enumerate().take(m) {
         rows.set(d, M_F, fb.f[d] as f64);
         rows.set(d, M_HEAD, fb.head[d] as f64);
         rows.set(d, M_V, fb.v[d] as f64);
         rows.set(d, M_RR, 0.0);
-        rows.set(d, M_S, if sd > 1e-9 { clamp_z((scores[d] as f64 - mu) / sd) } else { 0.0 });
+        rows.set(d, M_S, if sd > 1e-9 { clamp_z((s as f64 - mu) / sd) } else { 0.0 });
     }
     for (r, &d) in order.iter().enumerate() {
         rows.set(d, M_RR, 1.0 / (9.0 + r as f64 + 1.0));

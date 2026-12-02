@@ -47,11 +47,11 @@ fn normalize_term_keeps_a_before_single_letter_token() {
 fn fold_plural_only_when_singular_is_known() {
     let set: HashSet<&str> = ["skill", "agent"].into_iter().collect();
     let has = |s: &str| set.contains(s);
-    assert_eq!(fold_plural("skills", &has), "skill");
-    assert_eq!(fold_plural("agents", &has), "agent");
-    assert_eq!(fold_plural("hooks", &has), "hooks");
-    assert_eq!(fold_plural("skill", &has), "skill");
-    assert_eq!(fold_plural("s", &has), "s");
+    assert_eq!(fold_plural("skills", has), "skill");
+    assert_eq!(fold_plural("agents", has), "agent");
+    assert_eq!(fold_plural("hooks", has), "hooks");
+    assert_eq!(fold_plural("skill", has), "skill");
+    assert_eq!(fold_plural("s", has), "s");
 }
 
 #[test]

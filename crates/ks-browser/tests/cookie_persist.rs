@@ -8,9 +8,12 @@ use ks_browser::Mode;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
+/// Every request's path and Cookie header, in arrival order.
+type Seen = Arc<Mutex<Vec<(String, String)>>>;
+
 /// A local HTTP server: `/set` sets a persistent cookie; every request's path and Cookie header
 /// (empty when none) are recorded.
-fn serve_local() -> (String, Arc<Mutex<Vec<(String, String)>>>) {
+fn serve_local() -> (String, Seen) {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", l.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(vec![]));

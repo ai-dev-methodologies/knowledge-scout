@@ -218,7 +218,7 @@ pub fn expand_plan(plan: &mut Plan, row_of: impl Fn(u32) -> Option<TokenRow>) {
     let (mut lat, mut han) = (0f64, 0f64);
     for x in &plan.toks {
         let w = x.wq.max(x.wt);
-        if !(w > 0.0) {
+        if w.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             continue;
         }
         if x.lat {
@@ -227,7 +227,7 @@ pub fn expand_plan(plan: &mut Plan, row_of: impl Fn(u32) -> Option<TokenRow>) {
             han += w
         }
         let g = w * x.idf;
-        if !(g > 0.0) {
+        if g.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             continue;
         }
         let Some(row) = row_of(x.h) else { continue };
