@@ -621,3 +621,134 @@ fn ks_version_prints_name_and_version() {
         assert_eq!(out(&o), format!("ks {}\n", env!("CARGO_PKG_VERSION")));
     }
 }
+
+// ---------- validation gate: import, validate and rebuild apply the same card rules ----------
+
+/// The card file `import` writes for a kit card of `topic` with this card_key.
+fn card_path(f: &Fixture, topic: &str, key: &str) -> PathBuf {
+    f.data.join("cards").join(topic).join(format!("{}.md", ks_core::card::card_id(key)))
+}
+
+#[test]
+fn import_excludes_a_card_that_breaks_an_l1_rule_and_fails_only_with_strict() {
+    let f = fixture();
+    let mut short = kit_card("short", "L1", "Short limits", &["redis", "ttl", "kafka"]);
+    short["limits"] = json!("짧음");
+    write_jsonl(&f.kit.join("topic-c.jsonl"), &[short]);
+    let o = import(&f, &[]);
+    assert_eq!(o.status.code(), Some(0), "excluded and warned, not failed: {}", err(&o));
+    let s: Value = serde_json::from_str(&out(&o)).unwrap();
+    assert_eq!((s["imported"].clone(), s["errors"].clone()), (json!(3), json!([])), "{s}");
+    let invalid = s["invalid"].as_array().unwrap();
+    assert_eq!(invalid.len(), 1, "{s}");
+    assert_eq!(invalid[0]["card_key"], json!("https://m.com/short"));
+    assert!(invalid[0]["file"].as_str().unwrap().ends_with("topic-c.jsonl") && invalid[0]["line"] == json!(1), "{s}");
+    assert!(invalid[0]["errors"][0].as_str().unwrap().starts_with("limits:"), "{s}");
+    assert!(!card_path(&f, "topic-a", "https://m.com/short").exists(), "an invalid card is never written");
+    assert!(err(&o).contains("1 card") && err(&o).contains("excluded"), "a summary warning: {}", err(&o));
+
+    let o = import(&f, &["--strict"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(!card_path(&f, "topic-a", "https://m.com/short").exists());
+}
+
+#[test]
+fn import_never_writes_a_second_card_with_an_id_another_topic_holds() {
+    let f = fixture();
+    assert!(import(&f, &[]).status.success());
+    let mut again = kit_card("a", "L1", "Same source, other topic", &["redis", "ttl", "kafka"]);
+    again["topic"] = json!("topic-d");
+    write_jsonl(&f.kit.join("topic-d.jsonl"), &[again]);
+    let o = import(&f, &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let s: Value = serde_json::from_str(&out(&o)).unwrap();
+    let invalid = s["invalid"].as_array().unwrap();
+    assert_eq!(invalid.len(), 1, "{s}");
+    let e = invalid[0]["errors"].to_string();
+    assert!(e.contains("id:") && e.contains("topic-a"), "{e}");
+    assert!(!card_path(&f, "topic-d", "https://m.com/a").exists());
+    assert!(card_path(&f, "topic-a", "https://m.com/a").exists(), "re-importing the same card into its own topic is not a duplicate");
+    assert_eq!(ks(&[&"card", &"validate", &"--data", &f.data]).status.code(), Some(0));
+}
+
+/// File a copy of card a under another topic directory, as a crawl of the same source under two topics would.
+fn duplicate_of_a(f: &Fixture, topic: &str, title: &str) -> PathBuf {
+    let src = fs::read_to_string(card_path(f, "topic-a", "https://m.com/a")).unwrap();
+    let p = card_path(f, topic, "https://m.com/a");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, src.replace("topic: topic-a", &format!("topic: {topic}")).replace("Session store notes", title)).unwrap();
+    p
+}
+
+#[test]
+fn validate_reports_the_later_copy_of_a_duplicate_id() {
+    let f = fixture();
+    assert!(import(&f, &[]).status.success());
+    let dup = duplicate_of_a(&f, "topic-z", "Duplicate copy");
+    let o = ks(&[&"card", &"validate", &"--data", &f.data]);
+    assert_eq!(o.status.code(), Some(1), "{}", out(&o));
+    let s: Value = serde_json::from_str(&out(&o)).unwrap();
+    assert_eq!((s["cards"].clone(), s["valid"].clone(), s["invalid"].clone()), (json!(4), json!(3), json!(1)), "{s}");
+    assert_eq!(s["errors"][0]["path"], json!(dup.display().to_string()));
+    assert_eq!(s["errors"][0]["kind"], json!("duplicate"));
+    assert!(s["errors"][0]["errors"][0].as_str().unwrap().contains("topic-a"), "names the copy that is served: {s}");
+}
+
+#[test]
+fn index_rebuild_excludes_bad_files_reports_them_and_search_keeps_working() {
+    let Some((url, prefix)) = test_redis() else { return };
+    let _purge = Purge(url.clone(), prefix.clone());
+    let env = [("KS_REDIS_URL", url.as_str()), ("KS_KEY_PREFIX", prefix.as_str())];
+    let f = fixture();
+    assert!(import(&f, &[]).status.success());
+    let rebuild = |extra: &[&str]| {
+        let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"index", &"rebuild", &"--data", &f.data, &"--vocab", &f.vocab];
+        for e in extra { args.push(e); }
+        ks_env(&args, &env)
+    };
+    assert!(rebuild(&[]).status.success());
+    // one unparsable file (a half-written card), one card that breaks an L1 rule, one duplicate id
+    fs::write(f.data.join("cards").join("topic-a").join("half-written.md"), "---\nid: 0123").unwrap();
+    let b = card_path(&f, "topic-a", "https://m.com/b");
+    fs::write(&b, fs::read_to_string(&b).unwrap().replace("한계 설명 한 줄입니다 열 자 이상.", "짧음")).unwrap();
+    duplicate_of_a(&f, "topic-z", "Duplicate copy");
+
+    let o = rebuild(&[]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let s: Value = serde_json::from_str(&out(&o)).unwrap();
+    assert_eq!((s["cards"].clone(), s["eligible"].clone()), (json!(2), json!(2)), "{s}");
+    let mut kinds: Vec<(String, String)> = s["excluded"].as_array().unwrap().iter()
+        .map(|e| (Path::new(e["path"].as_str().unwrap()).strip_prefix(f.data.join("cards")).unwrap().display().to_string(), e["kind"].as_str().unwrap().to_string()))
+        .collect();
+    kinds.sort();
+    let id_a = ks_core::card::card_id("https://m.com/a");
+    let id_b = ks_core::card::card_id("https://m.com/b");
+    let mut want = vec![
+        ("topic-a/half-written.md".to_string(), "unparsable".to_string()),
+        (format!("topic-a/{id_b}.md"), "invalid".to_string()),
+        (format!("topic-z/{id_a}.md"), "duplicate".to_string()),
+    ];
+    want.sort();
+    assert_eq!(kinds, want);
+    let e = err(&o);
+    assert!(e.contains("3 card files excluded") && e.contains("--strict"), "{e}");
+
+    // search is not refused because of the bad files, and it serves exactly the cards that passed
+    let qs = json!([{"qid": "Q", "query": "x", "terms": ["redis", "ttl"]}]);
+    let (ro, res) = search_with(&f, qs.clone(), "redis", &env, &[]);
+    assert!(ro.status.success(), "{}", err(&ro));
+    let titles: Vec<String> = res.unwrap()[0]["candidates"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap().to_string()).collect();
+    assert!(titles.contains(&"Session store notes".to_string()) && !titles.iter().any(|t| t == "Duplicate copy" || t == "Agent notes"), "{titles:?}");
+    let (fo, _) = search_with(&f, qs, "file", &env, &[]);
+    assert!(fo.status.success(), "{}", err(&fo));
+    assert_eq!(fs::read(f.t.join("res").join("cand-redis.json")).unwrap(), fs::read(f.t.join("res").join("cand-file.json")).unwrap(), "the file backend serves the same pool");
+
+    // --strict refuses before anything reaches Redis: the index that serves now is left as it is
+    let meta = || ks_core::index::Index::connect(&url, &prefix).unwrap().meta().unwrap();
+    let before = meta();
+    let o = rebuild(&["--strict"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_eq!(serde_json::from_str::<Value>(&out(&o)).unwrap()["excluded"].as_array().unwrap().len(), 3);
+    assert!(err(&o).contains("nothing was written"), "{}", err(&o));
+    assert_eq!(meta(), before);
+}

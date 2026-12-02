@@ -20,8 +20,8 @@ use bytes::Bytes;
 use http::{HeaderMap, Request, Response, StatusCode};
 use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited};
 use ks_core::auth::{key_hash, AuthStore, KeyMeta, RedisAuthStore, Role, KEY_PREFIX};
-use ks_core::card::Scope;
-use ks_core::collect::load_cards;
+use ks_core::card::{Card, Scope};
+use ks_core::collect::md_paths;
 use rmcp::transport::streamable_http_server::{session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService};
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -186,9 +186,13 @@ where
     r
 }
 
-/// Ids of the cards under `<data>/cards` that are not `scope: public`.
+/// Ids of the cards under `<data>/cards` that are not `scope: public`. Strict on purpose: every file that parses as a
+/// card counts, also one the validation gate excludes (`pool::load_pool`), since it is one fix away from being served.
+/// Only a file that is not a card at all (unreadable or unparsable, so never served) is skipped: one such file must not
+/// stop the server from starting.
 fn nonpublic_cards(data: &std::path::Path) -> Result<Vec<String>> {
-    Ok(load_cards(&data.join("cards"))?.into_iter().filter(|c| c.scope != Scope::Public).map(|c| c.id).collect())
+    let cards = md_paths(&data.join("cards"))?.into_iter().filter_map(|p| std::fs::read_to_string(p).ok().and_then(|md| Card::parse(&md).ok()));
+    Ok(cards.filter(|c| c.scope != Scope::Public).map(|c| c.id).collect())
 }
 
 pub fn serve_http(data: PathBuf, vocab: Option<PathBuf>, backend: Backend, o: HttpOpts) -> Result<()> {

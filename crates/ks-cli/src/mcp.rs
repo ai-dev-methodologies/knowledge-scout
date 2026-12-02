@@ -4,8 +4,9 @@ use crate::Backend;
 use anyhow::{Context, Result};
 use ks_core::auth::Role;
 use ks_core::card::{Card, Scope};
-use ks_core::collect::{check_query_limits, collect_ranked, load_cards, md_paths, Query, Ranking};
+use ks_core::collect::{check_query_limits, collect_ranked, Query, Ranking};
 use ks_core::index::{Application, Fingerprints, Index};
+use ks_core::pool::{find_card, load_pool};
 use ks_core::vocab::Vocab;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{CallToolResult, ContentBlock, Extensions, Implementation, ServerCapabilities, ServerConfig};
@@ -117,26 +118,24 @@ impl Ks {
 
     /// `ks_get` after the role check: the card file as Markdown for admins and owners; for readers a JSON object with
     /// `READER_FIELDS` only, and only for a `scope: public` card (any other card is "no card", like a missing one).
+    /// The file is chosen by `pool::find_card`, the rule the index is built with, so `ks_get` returns the card search
+    /// ranked (an excluded file is "no card"). With the Redis backend, an index of another schema version is refused,
+    /// as search refuses it.
     fn get_card(&self, id: &str, role: Role) -> CallToolResult {
-        let paths = match md_paths(&self.data.join("cards")) {
-            Ok(p) => p,
-            Err(e) => return self.internal(e.to_string()),
-        };
+        if let Backend::Redis = self.backend {
+            if let Err(e) = self.with_index(|i| i.check_schema(&crate::rebuild_hint(&self.data, &self.vocab_file))) {
+                return self.internal(e);
+            }
+        }
         let missing = || fail(format!("no card with id {id}"));
-        let Some(path) = paths.into_iter().find(|f| f.file_stem().is_some_and(|s| *s == *id)) else {
-            return missing();
-        };
-        let md = match std::fs::read_to_string(&path) {
-            Ok(md) => md,
-            Err(e) => return self.internal(format!("{}: {e}", path.display())),
+        let (md, card) = match find_card(&self.data.join("cards"), id) {
+            Ok(Some((_, md, card))) => (md, card),
+            Ok(None) => return missing(),
+            Err(e) => return self.internal(e.to_string()),
         };
         if role >= Role::Admin {
             return CallToolResult::success(vec![ContentBlock::text(md)]);
         }
-        let card = match Card::parse(&md) {
-            Ok(c) => c,
-            Err(e) => return self.internal(format!("{}: {e}", path.display())),
-        };
         if card.scope != Scope::Public {
             return missing();
         }
@@ -320,7 +319,7 @@ pub(crate) fn build(data: PathBuf, vocab: Option<PathBuf>, backend: Backend, htt
     let (vocab, vocab_fp) = Vocab::load_with_fingerprint(&vocab_file)?;
     let vocab = Arc::new(vocab);
     let cards = match backend {
-        Backend::File => load_cards(&data.join("cards"))?,
+        Backend::File => load_pool(&data.join("cards"))?.cards,
         Backend::Redis => vec![],
     };
     let redis = match backend {
