@@ -1,0 +1,354 @@
+//! `ks discover`: init, plan, poll with an external provider, review, decide, queue and stats.
+//!
+//! The external provider is this test binary itself. `ks` runs it as `[<this test executable>]` from discovery.yaml
+//! with `KS_TEST_FAKE_PROVIDER` set; a function in the binary's init section sees the variable before libtest starts
+//! and answers the discovery protocol instead (libtest would otherwise print to stdout, which the protocol owns). So
+//! no script or stub file is created, and nothing is run through a shebang.
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const FAKE: &str = "KS_TEST_FAKE_PROVIDER";
+const FAKE_LOG: &str = "KS_TEST_FAKE_PROVIDER_LOG";
+const NOW: &str = "2026-12-02T12:00:00Z";
+
+#[used]
+#[cfg_attr(any(target_os = "linux", target_os = "android"), link_section = ".init_array")]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
+static FAKE_PROVIDER_ENTRY: extern "C" fn() = fake_provider_entry;
+
+extern "C" fn fake_provider_entry() {
+    if std::env::var_os(FAKE).is_some() {
+        std::process::exit(fake_provider());
+    }
+}
+
+fn line(v: Value) -> String {
+    format!("{v}\n")
+}
+
+fn item(url: &str, title: &str) -> Value {
+    json!({"type": "item", "url": url, "title": title, "subtitle": null, "author": "Ann", "publication": null, "published_at": "2026-12-01T08:00:00Z", "tags": ["ai"], "member_only": false, "snippet": "", "reading_time_min": 5})
+}
+
+/// The provider: lists by channel arg, stopping at the marker like a real incremental provider.
+fn fake_provider() -> i32 {
+    let mut req = String::new();
+    std::io::stdin().read_to_string(&mut req).unwrap();
+    if let Some(p) = std::env::var_os(FAKE_LOG) {
+        fs::OpenOptions::new().create(true).append(true).open(p).unwrap().write_all(req.as_bytes()).unwrap();
+    }
+    // the names of any Redis variables the provider was handed (it must get none: they carry the password)
+    let redis: Vec<String> = std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).filter(|k| k.to_ascii_uppercase().contains("REDIS")).collect();
+    if let (Some(p), false) = (std::env::var_os(FAKE_LOG), redis.is_empty()) {
+        fs::write(format!("{}.redis-env", p.to_string_lossy()), redis.join("\n")).unwrap();
+    }
+    let req: Value = serde_json::from_str(req.trim()).unwrap();
+    let arg = req["channel"]["arg"].as_str().unwrap().to_string();
+    let marker = req["marker"]["url"].as_str().map(String::from);
+    let end = |status: &str, marker: Value, reached: bool| line(json!({"type": "poll_end", "pages_used": 1, "marker": marker, "reached_marker": reached, "status": status, "detail": ""}));
+    let mut out = std::io::stdout();
+    let (text, code) = match arg.as_str() {
+        "a-rate" => (line(item("https://blog.example.com/rate-1", "Agent memory under rate limits")) + &end("rate_limited", Value::Null, false), 3),
+        "a-blocked" => (end("login_required", Value::Null, false), 4),
+        "sleep" => {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            (String::new(), 0)
+        }
+        "crash" => ("not json\n".to_string(), 1),
+        _ => {
+            let all = [
+                ("https://blog.example.com/new-memory-2", "Long-term memory notes for agents"),
+                ("https://blog.example.com/agent-memory-1", "Agent memory and long-term memory for agents"),
+                ("https://blog.example.com/vector-db", "A vector database primer"),
+                ("https://blog.example.com/bread", "Baking bread at home"),
+            ];
+            // the first poll (no marker) sees the three older ones; later polls see the new one on top
+            let list: Vec<_> = if marker.is_none() { all[1..].to_vec() } else { all.to_vec() };
+            let mut text = String::new();
+            let mut reached = false;
+            for (u, t) in &list {
+                if marker.as_deref() == Some(*u) {
+                    reached = true;
+                    break;
+                }
+                text += &line(item(u, t));
+            }
+            (text + &end("ok", json!({"url": list[0].0, "published_at": null}), reached), 0)
+        }
+    };
+    out.write_all(text.as_bytes()).unwrap();
+    out.flush().unwrap();
+    code
+}
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new() -> Tmp {
+        let p = std::env::temp_dir().join(format!("ks-discover-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+    fn join(&self, s: &str) -> PathBuf {
+        self.0.join(s)
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ks(dir: &Path, args: &[&str], now: &str) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ks"));
+    c.arg("discover").args(args).arg("--dir").arg(dir).arg("--now").arg(now);
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+        c.env_remove(k);
+    }
+    c.env(FAKE, "1").env(FAKE_LOG, dir.join("provider-requests.log"));
+    c.output().unwrap()
+}
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+fn json_out(o: &Output) -> Value {
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {} / {}", out(o), err(o)))
+}
+fn rows(p: &Path) -> Vec<Value> {
+    fs::read_to_string(p).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+/// A discovery directory whose provider `fake` is this test binary, serving `medium.tag`, and one topic with the
+/// given seed channel args.
+fn setup(t: &Tmp, args: &[&str], timeout: u64) -> PathBuf {
+    let d = t.join("disc");
+    fs::create_dir_all(&d).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    fs::write(d.join("discovery.yaml"), format!("providers:\n  fake:\n    exec: [{:?}]\n    kinds: [medium.tag]\n    timeout_secs: {timeout}\n", exe.display().to_string())).unwrap();
+    let channels: String = args.iter().map(|a| format!("      - {{kind: medium.tag, arg: {a}}}\n")).collect();
+    fs::write(
+        d.join("topics.yaml"),
+        format!("topics:\n  - id: mem\n    title: Agent memory\n    keywords:\n      core: [agent memory, long-term memory]\n      adjacent: [vector database]\n    channels:\n{channels}"),
+    )
+    .unwrap();
+    d
+}
+
+#[test]
+fn init_writes_commented_templates_once_and_plan_reads_them() {
+    let t = Tmp::new();
+    let d = t.join("new");
+    let o = ks(&d, &["init"], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json_out(&o);
+    assert_eq!(v["created"], json!(["discovery.yaml", "topics.yaml"]));
+    fs::write(d.join("topics.yaml"), "topics: []\n").unwrap();
+    let again = json_out(&ks(&d, &["init"], NOW));
+    assert_eq!(again["kept"], json!(["discovery.yaml", "topics.yaml"]));
+    assert_eq!(fs::read_to_string(d.join("topics.yaml")).unwrap(), "topics: []\n", "init never overwrites");
+
+    let d2 = t.join("planned");
+    ks(&d2, &["init"], NOW);
+    let o = ks(&d2, &["plan"], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+    let p = json_out(&o);
+    assert_eq!(p["budget"]["discovery_pages"], 360);
+    let e = &p["entries"][0];
+    assert_eq!((e["kind"].as_str(), e["chosen"].as_bool()), (Some("google.search"), Some(true)), "{p}");
+    assert!(e["value"].as_f64().unwrap() > 0.0);
+    assert!(!d2.join("channels.jsonl").exists(), "plan is a dry run");
+}
+
+#[test]
+fn poll_writes_candidates_and_queue_then_passes_the_marker() {
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    let o = ks(&d, &["poll"], NOW);
+    assert!(o.status.success(), "{}\n{}", out(&o), err(&o));
+    let v = json_out(&o);
+    assert_eq!((v["accepted"].as_u64(), v["review"].as_u64(), v["rejected"].as_u64()), (Some(1), Some(1), Some(1)), "{v}");
+    assert_eq!(rows(&d.join("candidates.jsonl")).len(), 3);
+    let q = rows(&d.join("queue.jsonl"));
+    assert_eq!(q.len(), 1);
+    assert_eq!((q[0]["state"].as_str(), q[0]["url"].as_str()), (Some("pending"), Some("https://blog.example.com/agent-memory-1")));
+    assert!(!d.join("ready.jsonl").exists());
+
+    let o = ks(&d, &["poll"], "2026-12-02T18:00:00Z");
+    assert!(o.status.success(), "{}", err(&o));
+    let reqs: Vec<Value> = fs::read_to_string(d.join("provider-requests.log")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0]["marker"], Value::Null);
+    assert_eq!(reqs[1]["marker"]["url"], "https://blog.example.com/agent-memory-1");
+    assert_eq!((reqs[1]["version"].as_u64(), reqs[1]["op"].as_str(), reqs[1]["channel"]["kind"].as_str()), (Some(1), Some("poll"), Some("medium.tag")));
+    let cands = rows(&d.join("candidates.jsonl"));
+    assert_eq!(cands.len(), 4, "only the article above the marker is new");
+    let ch = rows(&d.join("channels.jsonl"));
+    let last = ch.last().unwrap();
+    assert_eq!((last["polls"].as_u64(), last["new_items"].as_u64()), (Some(2), Some(4)), "{last}");
+}
+
+#[test]
+fn review_decide_queue_and_stats() {
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    assert!(ks(&d, &["poll"], NOW).status.success());
+
+    let text = ks(&d, &["review"], NOW);
+    assert!(text.status.success(), "{}", err(&text));
+    let shown = out(&text);
+    assert!(shown.contains("[review]") && shown.contains("A vector database primer"), "{shown}");
+    let v = json_out(&ks(&d, &["review", "--format", "json"], NOW));
+    let id = v["digest_id"].as_str().unwrap().to_string();
+    assert!(shown.contains(&id));
+    assert_eq!(rows(&d.join("digests.jsonl")).len(), 1, "the same digest is not stored twice");
+    let n = v["items"].as_array().unwrap().iter().find(|i| i["kind"] == "review").unwrap()["n"].as_u64().unwrap();
+
+    let o = ks(&d, &["decide", "--digest", &id, &format!("{n} accept")], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+    let dec = rows(&d.join("decisions.jsonl"));
+    let human = dec.iter().find(|r| r["by"] == "human").unwrap();
+    assert_eq!((human["decision"].as_str(), human["digest_id"].as_str()), (Some("accept"), Some(id.as_str())));
+
+    // a bad reply records nothing
+    let before = rows(&d.join("decisions.jsonl")).len();
+    let bad = ks(&d, &["decide", "--digest", &id, "99 accept"], NOW);
+    assert_eq!(bad.status.code(), Some(2), "{}", out(&bad));
+    assert!(err(&bad).contains("99"));
+    assert_eq!(rows(&d.join("decisions.jsonl")).len(), before);
+    assert_eq!(ks(&d, &["decide", "--digest", "d-nope", "1 accept"], NOW).status.code(), Some(2));
+
+    // by id
+    let bread = rows(&d.join("candidates.jsonl")).into_iter().find(|c| c["title"] == "Baking bread at home").unwrap();
+    let o = ks(&d, &["decide", "--id", bread["id"].as_str().unwrap(), "--accept", "--reason", "actually useful"], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+
+    let q = json_out(&ks(&d, &["queue"], NOW));
+    let q = q["items"].as_array().unwrap();
+    assert_eq!(q.len(), 3);
+    assert!(q.windows(2).all(|w| w[0]["priority"].as_f64() >= w[1]["priority"].as_f64()));
+    assert_eq!(q[0]["title"], "Agent memory and long-term memory for agents");
+
+    let s = json_out(&ks(&d, &["stats"], NOW));
+    assert_eq!(s["discovery_pages"], 1);
+    assert_eq!(s["accepted"], 3);
+    assert_eq!(s["yield_per_100_pages"], 300.0);
+    assert!(s["review_share"].as_f64().unwrap() > 0.0);
+    assert!(s["precision"]["tau_hi"].as_f64().is_some());
+}
+
+#[test]
+fn exit_3_stops_that_provider_for_the_cycle_and_keeps_the_marker() {
+    let t = Tmp::new();
+    let d = setup(&t, &["a-rate", "b-memory"], 60);
+    let o = ks(&d, &["poll"], NOW);
+    assert!(o.status.success(), "a rate limit is not an error: {}", err(&o));
+    let v = json_out(&o);
+    assert_eq!(v["stopped"][0]["status"], "rate_limited", "{v}");
+    assert_eq!(v["polled"].as_array().unwrap().len(), 1);
+    assert!(v["not_polled"].to_string().contains("b-memory"));
+    let polls = rows(&d.join("polls.jsonl"));
+    assert_eq!((polls.len(), polls[0]["status"].as_str()), (1, Some("rate_limited")));
+    // the item listed before the stop is kept; the channel's marker does not move
+    assert_eq!(rows(&d.join("candidates.jsonl")).len(), 1);
+    assert!(rows(&d.join("channels.jsonl")).iter().all(|c| c["marker"].is_null()));
+}
+
+#[test]
+fn exit_4_needs_a_person() {
+    let t = Tmp::new();
+    let d = setup(&t, &["a-blocked", "b-memory"], 60);
+    let o = ks(&d, &["poll"], NOW);
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    let v = json_out(&o);
+    assert_eq!(v["stopped"][0]["status"], "blocked");
+    assert_eq!(v["polled"].as_array().unwrap().len(), 1);
+    assert!(!d.join("candidates.jsonl").exists() || rows(&d.join("candidates.jsonl")).is_empty());
+}
+
+#[test]
+fn a_slow_or_broken_provider_fails_its_poll() {
+    let t = Tmp::new();
+    let d = setup(&t, &["sleep"], 1);
+    let start = std::time::Instant::now();
+    let v = json_out(&ks(&d, &["poll"], NOW));
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "the timeout killed it");
+    assert_eq!(v["stopped"][0]["status"], "failed");
+    assert!(v["stopped"][0]["detail"].as_str().unwrap().contains("timeout"), "{v}");
+
+    let t = Tmp::new();
+    let d = setup(&t, &["crash"], 60);
+    let v = json_out(&ks(&d, &["poll"], NOW));
+    assert_eq!(v["stopped"][0]["status"], "failed");
+    assert!(v["stopped"][0]["detail"].as_str().unwrap().contains("exit code 1"), "{v}");
+}
+
+#[test]
+fn a_script_as_provider_exec_is_refused() {
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    fs::write(d.join("discovery.yaml"), "providers:\n  m:\n    exec: [./medium.py]\n    kinds: [medium.tag]\n").unwrap();
+    let o = ks(&d, &["poll"], NOW);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("interpreter"), "{}", err(&o));
+}
+
+#[test]
+fn a_provider_never_sees_the_redis_secret() {
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    let o = Command::new(env!("CARGO_BIN_EXE_ks"))
+        .args(["discover", "poll", "--now", NOW, "--dir"])
+        .arg(&d)
+        .env(FAKE, "1")
+        .env(FAKE_LOG, d.join("provider-requests.log"))
+        .env("KS_REDIS_URL", "redis://:secret@127.0.0.1:1")
+        .env("KS_REDIS_PASSWORD", "secret")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(d.join("provider-requests.log").exists(), "the provider ran");
+    let leaked = fs::read_to_string(d.join("provider-requests.log.redis-env")).unwrap_or_default();
+    assert!(leaked.is_empty(), "the provider saw {leaked}");
+}
+
+#[test]
+fn cards_we_have_are_dropped_as_duplicates_and_feed_novelty() {
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    let data = t.join("data");
+    fs::create_dir_all(data.join("cards/mem")).unwrap();
+    fs::create_dir_all(data.join("vocab")).unwrap();
+    fs::write(data.join("vocab/terms.json"), r#"{"version":1,"terms":[]}"#).unwrap();
+    // we already have the bread article as a card, and a card close to the vector database one
+    for (url, title) in [("https://blog.example.com/bread", "Baking bread at home"), ("https://other.example.com/vdb", "A vector database primer, revisited")] {
+        let mut c = ks_core::card::Card::new(url);
+        c.title = Some(title.into());
+        fs::write(data.join(format!("cards/mem/{}.md", c.id)), c.render()).unwrap();
+    }
+    let cfg = fs::read_to_string(d.join("discovery.yaml")).unwrap();
+    fs::write(d.join("discovery.yaml"), format!("{cfg}cards:\n  data: ../data\n  novelty: file\n")).unwrap();
+
+    let v = json_out(&ks(&d, &["poll"], NOW));
+    assert_eq!(v["novelty"], "cards (file)", "{v}");
+    assert_eq!(v["dropped"]["duplicate: url"], 1, "{v}");
+    let cands = rows(&d.join("candidates.jsonl"));
+    assert_eq!(cands.len(), 2);
+    let vdb = cands.iter().find(|c| c["title"] == "A vector database primer").unwrap();
+    assert!(vdb["score"]["N"].as_f64().unwrap() < 0.5, "{vdb}");
+    assert!(!vdb["reason"].as_str().unwrap().contains("novelty unavailable"));
+
+    // without cards configured the output says novelty is unavailable
+    let t2 = Tmp::new();
+    let d2 = setup(&t2, &["memory"], 60);
+    let v = json_out(&ks(&d2, &["poll"], NOW));
+    assert!(v["novelty"].as_str().unwrap().starts_with("unavailable"), "{v}");
+}
