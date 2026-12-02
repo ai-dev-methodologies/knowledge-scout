@@ -1,0 +1,649 @@
+{
+  "schema": "ks-eval",
+  "version": 1,
+  "engine": "lexical",
+  "golden": {
+    "sha256": "2c1f17dae177e7e55532519c8a40d554efb65c6387d64cbd70dec0ec4d99c6f0",
+    "queries": 40
+  },
+  "k": 10,
+  "depth": 40,
+  "macro": {
+    "mrr": 0.933333,
+    "ndcg@10": 0.9375,
+    "recall@10": 0.95
+  },
+  "by_type": {
+    "concept": {
+      "queries": 5,
+      "macro": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      }
+    },
+    "cross-lingual": {
+      "queries": 3,
+      "macro": {
+        "mrr": 0.333333,
+        "ndcg@10": 0.333333,
+        "recall@10": 0.333333
+      }
+    },
+    "english": {
+      "queries": 9,
+      "macro": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      }
+    },
+    "hard-negative": {
+      "queries": 4,
+      "macro": {
+        "mrr": 0.833333,
+        "ndcg@10": 0.875,
+        "recall@10": 1.0
+      }
+    },
+    "korean": {
+      "queries": 10,
+      "macro": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      }
+    },
+    "multi-term": {
+      "queries": 4,
+      "macro": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      }
+    },
+    "title": {
+      "queries": 5,
+      "macro": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      }
+    }
+  },
+  "latency_ms": {
+    "p50": 2.081,
+    "p95": 3.042
+  },
+  "queries": [
+    {
+      "qid": "G01",
+      "type": "english",
+      "relevant": 2,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "1abc9c2678642e48": 2,
+        "9e0833b639e7e070": 1
+      }
+    },
+    {
+      "qid": "G02",
+      "type": "english",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "cb6952ad5a8ac8a3": 1
+      }
+    },
+    {
+      "qid": "G03",
+      "type": "english",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "05cae033cedcdc82": 1
+      }
+    },
+    {
+      "qid": "G04",
+      "type": "english",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "3c666e80b3b537c0": 1
+      }
+    },
+    {
+      "qid": "G05",
+      "type": "english",
+      "relevant": 2,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "9033d86b9e3ffabf": 1,
+        "f67c0241851b48ae": 2
+      }
+    },
+    {
+      "qid": "G06",
+      "type": "korean",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "1f1da92eed2fb19a": 1
+      }
+    },
+    {
+      "qid": "G07",
+      "type": "korean",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "327d972d153b16e4": 1
+      }
+    },
+    {
+      "qid": "G08",
+      "type": "korean",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "f9ec21bf79ff1a39": 1
+      }
+    },
+    {
+      "qid": "G09",
+      "type": "korean",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "5c67bfcbc56763a8": 1
+      }
+    },
+    {
+      "qid": "G10",
+      "type": "korean",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "a878c79c451ad4cc": 1
+      }
+    },
+    {
+      "qid": "T01",
+      "type": "title",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "05cae033cedcdc82": 1
+      }
+    },
+    {
+      "qid": "T02",
+      "type": "title",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "327d972d153b16e4": 1
+      }
+    },
+    {
+      "qid": "T03",
+      "type": "title",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "9e0833b639e7e070": 1
+      }
+    },
+    {
+      "qid": "T04",
+      "type": "title",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "de50fc93ad7277da": 1
+      }
+    },
+    {
+      "qid": "T05",
+      "type": "title",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "f67c0241851b48ae": 1
+      }
+    },
+    {
+      "qid": "N01",
+      "type": "english",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "f9ec21bf79ff1a39": 1
+      }
+    },
+    {
+      "qid": "N02",
+      "type": "english",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "5c67bfcbc56763a8": 1
+      }
+    },
+    {
+      "qid": "N03",
+      "type": "english",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "a14b9c36bfb1fda9": 1
+      }
+    },
+    {
+      "qid": "N04",
+      "type": "english",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "3c666e80b3b537c0": 1
+      }
+    },
+    {
+      "qid": "K01",
+      "type": "korean",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "cb6952ad5a8ac8a3": 1
+      }
+    },
+    {
+      "qid": "K02",
+      "type": "korean",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "3f9a7bf27e86813c": 1
+      }
+    },
+    {
+      "qid": "K03",
+      "type": "korean",
+      "relevant": 2,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "1abc9c2678642e48": 2,
+        "9e0833b639e7e070": 1
+      }
+    },
+    {
+      "qid": "K04",
+      "type": "korean",
+      "relevant": 2,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "1abc9c2678642e48": 1,
+        "9e0833b639e7e070": 2
+      }
+    },
+    {
+      "qid": "K05",
+      "type": "korean",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "010b61c61d9500a9": 1
+      }
+    },
+    {
+      "qid": "C01",
+      "type": "concept",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "327d972d153b16e4": 1
+      }
+    },
+    {
+      "qid": "C02",
+      "type": "concept",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "a878c79c451ad4cc": 1
+      }
+    },
+    {
+      "qid": "C03",
+      "type": "concept",
+      "relevant": 2,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "010b61c61d9500a9": 2,
+        "11563f5eb383a6e4": 1
+      }
+    },
+    {
+      "qid": "C04",
+      "type": "concept",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "f9ec21bf79ff1a39": 1
+      }
+    },
+    {
+      "qid": "C05",
+      "type": "concept",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "a14b9c36bfb1fda9": 1
+      }
+    },
+    {
+      "qid": "M01",
+      "type": "multi-term",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "327d972d153b16e4": 1
+      }
+    },
+    {
+      "qid": "M02",
+      "type": "multi-term",
+      "relevant": 2,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "010b61c61d9500a9": 1,
+        "11563f5eb383a6e4": 2
+      }
+    },
+    {
+      "qid": "M03",
+      "type": "multi-term",
+      "relevant": 2,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "1f1da92eed2fb19a": 1,
+        "3f9a7bf27e86813c": 2
+      }
+    },
+    {
+      "qid": "M04",
+      "type": "multi-term",
+      "relevant": 2,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "1abc9c2678642e48": 2,
+        "9e0833b639e7e070": 1
+      }
+    },
+    {
+      "qid": "H01",
+      "type": "hard-negative",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "9033d86b9e3ffabf": 1
+      }
+    },
+    {
+      "qid": "H02",
+      "type": "hard-negative",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "9e0833b639e7e070": 1
+      }
+    },
+    {
+      "qid": "H03",
+      "type": "hard-negative",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "05cae033cedcdc82": 1
+      }
+    },
+    {
+      "qid": "H04",
+      "type": "hard-negative",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 0.333333,
+        "ndcg@10": 0.5,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 3,
+      "ranks": {
+        "3c666e80b3b537c0": 3
+      }
+    },
+    {
+      "qid": "X01",
+      "type": "cross-lingual",
+      "relevant": 2,
+      "metrics": {
+        "mrr": 0.0,
+        "ndcg@10": 0.0,
+        "recall@10": 0.0
+      },
+      "first_relevant_rank": null,
+      "ranks": {
+        "1abc9c2678642e48": null,
+        "9e0833b639e7e070": null
+      }
+    },
+    {
+      "qid": "X02",
+      "type": "cross-lingual",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 0.0,
+        "ndcg@10": 0.0,
+        "recall@10": 0.0
+      },
+      "first_relevant_rank": null,
+      "ranks": {
+        "cb6952ad5a8ac8a3": null
+      }
+    },
+    {
+      "qid": "X03",
+      "type": "cross-lingual",
+      "relevant": 1,
+      "metrics": {
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
+        "recall@10": 1.0
+      },
+      "first_relevant_rank": 1,
+      "ranks": {
+        "05cae033cedcdc82": 1
+      }
+    }
+  ]
+}
