@@ -1,0 +1,6 @@
+# The Rust release CI builds, tests and lints with: 1.100.0 is the stable release CI installed for v0.3.0. Bump it on
+# purpose, in its own change: a newer clippy can add lints that `cargo clippy -- -D warnings` then fails on.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

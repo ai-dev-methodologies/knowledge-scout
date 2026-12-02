@@ -25,10 +25,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable Rust
+      - name: Install Rust (rust-toolchain.toml)
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          tc="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$tc" --profile minimal --component clippy,rustfmt
           rustc --version
           cargo --version
 
@@ -72,6 +72,29 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  # Layout and lints on the pinned toolchain: rustfmt.toml for the layout, clippy with every warning an error.
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: |
+          tc="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$tc" --profile minimal --component clippy,rustfmt
+          rustc --version
+          cargo clippy --version
+          cargo fmt --version
+
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo clippy -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   # Search-quality gate: build the sample index in the CI Redis, score the golden queries and compare with the committed
   # baseline (examples/sample-data/baseline.json). A macro metric that falls by more than the tolerance fails the job;
   # docs/eval.md says how an intended change updates the baseline.
@@ -83,10 +106,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable Rust
+      - name: Install Rust (rust-toolchain.toml)
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          tc="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$tc" --profile minimal --component clippy,rustfmt
           rustc --version
 
       # The same Redis as the test job (docker-compose.yml); the throwaway password stays in the masked env.
@@ -146,10 +169,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable Rust with the musl target
+      - name: Install Rust (rust-toolchain.toml) with the musl target
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          tc="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$tc" --profile minimal --component clippy,rustfmt
           rustup target add x86_64-unknown-linux-musl
           rustc --version
 
