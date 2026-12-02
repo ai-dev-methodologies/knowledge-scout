@@ -1,5 +1,6 @@
 //! The public sample pool (examples/sample-data): every card is public, every source is listed with its license, and
-//! the golden queries in queries.json find the cards they are written for, with the file backend and with Redis.
+//! the golden queries in queries.json find the cards they are written for, with the file backend and with Redis, and every
+//! relevance label there is justified by a phrase quoted from the card.
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -169,8 +170,8 @@ fn check_golden(backend: &str, env: &[(&str, &str)]) -> Vec<u8> {
     let key_of: HashMap<String, String> = cs.iter().map(|c| (c.scalar("id").to_string(), c.scalar("card_key").to_string())).collect();
     let qpath = pool().join("queries.json");
     let queries: Value = serde_json::from_str(&fs::read_to_string(&qpath).expect("queries.json exists")).unwrap();
-    let queries = queries.as_array().expect("queries.json is a JSON array of {qid, kind, query, terms?, expect, top?}");
-    assert!((8..=10).contains(&queries.len()), "8..=10 golden queries expected, found {}", queries.len());
+    let queries = queries.as_array().expect("queries.json is a JSON array of {qid, kind, type, query, terms?, expect, partial?, evidence, top?}");
+    assert!(queries.len() >= 30, "at least 30 golden queries expected, found {}", queries.len());
     let kinds: BTreeSet<&str> = queries.iter().map(|q| q["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, BTreeSet::from(["keyword", "natural"]), "both keyword and natural-language queries");
     for q in queries {
@@ -189,20 +190,61 @@ fn check_golden(backend: &str, env: &[(&str, &str)]) -> Vec<u8> {
     let _ = fs::remove_dir_all(&out_dir);
     let results: Value = serde_json::from_slice(&raw).unwrap();
     for q in queries {
-        let (qid, top) = (q["qid"].as_str().unwrap(), q["top"].as_u64().unwrap_or(3) as usize);
+        let qid = q["qid"].as_str().unwrap();
         let r = results.as_array().unwrap().iter().find(|r| r["qid"] == qid).unwrap_or_else(|| panic!("{qid}: no result"));
-        let got: Vec<&str> = r["candidates"].as_array().unwrap().iter().take(top).map(|c| c["card_key"].as_str().unwrap()).collect();
         let expect = q["expect"].as_array().filter(|e| !e.is_empty()).unwrap_or_else(|| panic!("{qid}: expect lists card ids"));
-        for id in expect {
-            let id = id.as_str().unwrap();
-            let key = key_of.get(id).unwrap_or_else(|| panic!("{qid}: expected card {id} is not in the pool"));
-            assert!(got.contains(&key.as_str()), "{qid}: card {id} is not in the top {top} ({backend}); got {got:?}");
+        // `top` is a hard assertion for the queries that carry it; the others are only measured (ks eval, baseline.json)
+        if let Some(top) = q["top"].as_u64().map(|t| t as usize) {
+            let got: Vec<&str> = r["candidates"].as_array().unwrap().iter().take(top).map(|c| c["card_key"].as_str().unwrap()).collect();
+            for id in expect.iter().chain(q["partial"].as_array().into_iter().flatten()) {
+                let id = id.as_str().unwrap();
+                let key = key_of.get(id).unwrap_or_else(|| panic!("{qid}: labeled card {id} is not in the pool"));
+                assert!(got.contains(&key.as_str()), "{qid}: card {id} is not in the top {top} ({backend}); got {got:?}");
+            }
         }
         if q["kind"] == "keyword" {
             assert_eq!(r["unknown_terms"], json!([]), "{qid}: every keyword is in the sample vocabulary");
         }
     }
     raw
+}
+
+fn golden() -> Vec<Value> {
+    let raw = fs::read_to_string(pool().join("queries.json")).expect("queries.json exists");
+    serde_json::from_str::<Value>(&raw).unwrap().as_array().expect("queries.json is an array").clone()
+}
+
+/// The golden set is wide enough to mean something, and no label is a guess: every labeled card has a phrase quoted from
+/// its own text that says why it is relevant.
+#[test]
+fn sample_pool_golden_labels_are_justified() {
+    let queries = golden();
+    assert!(queries.len() >= 30, "at least 30 golden queries, found {}", queries.len());
+    let types: BTreeSet<&str> = queries.iter().map(|q| q["type"].as_str().unwrap_or_else(|| panic!("{}: a query type is required", q["qid"]))).collect();
+    for want in ["title", "concept", "korean", "english", "multi-term", "hard-negative"] {
+        assert!(types.contains(want), "no {want} query; types: {types:?}");
+    }
+    let by_id: HashMap<String, Card> = cards().into_iter().map(|c| (c.scalar("id").to_string(), c)).collect();
+    let mut qids = BTreeSet::new();
+    for q in &queries {
+        let qid = q["qid"].as_str().unwrap();
+        assert!(qids.insert(qid), "{qid}: duplicate qid");
+        let labeled: BTreeSet<&str> = ["expect", "partial"].iter().flat_map(|f| q[*f].as_array().into_iter().flatten()).map(|v| v.as_str().unwrap()).collect();
+        assert!(!q["expect"].as_array().unwrap_or(&vec![]).is_empty(), "{qid}: at least one expected card");
+        let evidence = q["evidence"].as_object().unwrap_or_else(|| panic!("{qid}: evidence maps each labeled card id to a quoted phrase"));
+        assert_eq!(evidence.keys().map(String::as_str).collect::<BTreeSet<_>>(), labeled, "{qid}: evidence covers exactly the labeled cards");
+        for (id, quote) in evidence {
+            let card = by_id.get(id).unwrap_or_else(|| panic!("{qid}: card {id} is not in the pool"));
+            let quote = quote.as_str().filter(|s| s.chars().count() >= 8).unwrap_or_else(|| panic!("{qid}: the quote for {id} is a string of at least 8 characters"));
+            assert!(card.text.contains(quote), "{qid}: the quote for {id} is not in the card text: {quote:?}");
+        }
+        // a hard negative names the cards that look relevant (shared words) but are not, and why
+        let decoys = q["decoy"].as_object();
+        assert_eq!(decoys.is_some(), q["type"] == "hard-negative", "{qid}: decoy belongs to hard-negative queries, and each of them has one");
+        for id in decoys.into_iter().flat_map(|d| d.keys()) {
+            assert!(by_id.contains_key(id) && !labeled.contains(id.as_str()), "{qid}: decoy {id} is a pool card that is not labeled relevant");
+        }
+    }
 }
 
 #[test]

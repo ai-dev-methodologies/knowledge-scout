@@ -1,4 +1,5 @@
 mod browser;
+mod eval;
 mod fusion;
 mod http;
 mod mcp;
@@ -33,6 +34,8 @@ enum Cmd {
     Card(CardCmd),
     /// Collect ranked candidate cards for each query
     Search(SearchArgs),
+    /// Measure search quality on a golden file (recall@k, MRR, nDCG@10, latency); with --baseline, fail when it got worse
+    Eval(eval::EvalArgs),
     /// Redis index operations
     #[command(subcommand)]
     Index(IndexCmd),
@@ -307,6 +310,7 @@ fn main() -> ExitCode {
         Cmd::Card(CardCmd::Validate(a)) => validate(a),
         Cmd::Card(CardCmd::Id(a)) => card_id_of(a),
         Cmd::Search(a) => search(a),
+        Cmd::Eval(a) => eval::run(a),
         Cmd::Index(IndexCmd::Rebuild(a)) => rebuild(a),
         Cmd::Fusion(c) => fusion::run(c),
         Cmd::Record(r) => record(r),

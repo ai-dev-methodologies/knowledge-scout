@@ -72,6 +72,69 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  # Search-quality gate: build the sample index in the CI Redis, score the golden queries and compare with the committed
+  # baseline (examples/sample-data/baseline.json). A macro metric that falls by more than the tolerance fails the job;
+  # docs/eval.md says how an intended change updates the baseline.
+  eval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      # The same Redis as the test job (docker-compose.yml); the throwaway password stays in the masked env.
+      - name: Start Redis (docker-compose.yml)
+        run: |
+          set -euo pipefail
+          pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$pw"
+          umask 077
+          printf 'KS_REDIS_PASSWORD=%s\nKS_REDIS_PORT=6391\n' "$pw" > .env
+          echo "KS_REDIS_URL=redis://:${pw}@127.0.0.1:6391" >> "$GITHUB_ENV"
+          docker compose up -d --wait
+
+      - name: Build ks
+        run: cargo build --locked -p ks-cli
+
+      - name: Build the sample index
+        env:
+          KS_KEY_PREFIX: "ks-eval-ci:"
+        run: |
+          set -euo pipefail
+          data=examples/sample-data
+          target/debug/ks card validate --data "$data"
+          target/debug/ks index rebuild --data "$data" --vocab "$data/vocab/terms.json"
+
+      # Exit 1 on a regression (the queries that got worse are listed on stderr), 2 on an unusable input such as a golden
+      # file that changed without its baseline. The JSON report is kept as an artifact either way.
+      - name: Eval against the committed baseline
+        env:
+          KS_KEY_PREFIX: "ks-eval-ci:"
+        run: |
+          set -euo pipefail
+          data=examples/sample-data
+          target/debug/ks eval --golden "$data/queries.json" --data "$data" --vocab "$data/vocab/terms.json" \
+            --baseline "$data/baseline.json" --tolerance 0.02 --format json > eval-report.json
+          jq '{engine, k, macro, latency_ms}' eval-report.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ks-eval-report
+          path: eval-report.json
+          if-no-files-found: ignore
+
+      - name: Stop Redis
+        if: always()
+        run: docker compose down -v
+
   # Static Linux x86_64 binary (musl) for hosts with an old glibc (CentOS 7 era, glibc 2.17). Built only for release
   # candidates and releases, or on demand; the artifact carries a sha256 file.
   linux-binary:

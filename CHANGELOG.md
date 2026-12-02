@@ -6,6 +6,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 - `ks card import --strict` and `ks index rebuild --strict`: exit 1 when any card is excluded by the validation gate (below). `rebuild --strict` writes nothing to Redis.
+- `ks eval --golden <file> [--k 10] [--format text|json|markdown] [--baseline <file>] [--tolerance 0.02]`: recall@k, MRR and nDCG@10 per query and as a macro average (also by query type), plus latency p50/p95. With `--baseline` it lists the queries that got worse and exits 1 when a macro metric fell by more than the tolerance. `--engine fusion|both` scores `ks fusion` on the same golden file and compares the two, and skips with a message when there is no fusion index. See [docs/eval.md](docs/eval.md).
+- The sample pool's golden set grows from 10 to 40 queries (title, concept, Korean, English, multi-term, hard-negative and cross-lingual) with graded labels. Every label carries a phrase quoted from the card, and a test checks the quote is in the card. `examples/sample-data/baseline.json` and `BASELINE.md` hold the current scores.
+- A CI job `eval` builds the sample index in the CI Redis and fails when `ks eval` finds a regression against the committed baseline.
 
 ### Changed
 - Validation gate: `ks card import` and `ks index rebuild` check every card with the `ks card validate` rules before anything is written. Import reports invalid cards under `invalid` and writes nothing for them; rebuild lists excluded files under `excluded` (`path`, `kind`, `errors`) and prints a summary on stderr. By default both exit 0; `--strict` turns exclusions into exit 1.
@@ -13,6 +16,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Duplicate card ids (the same source filed under two topics): the first file in sorted path order is served, the other is reported (`kind` `duplicate`; `ks card validate` exits 1). Search and `ks_get` apply the same rule, so `ks_get` returns the card search ranked; before, the index kept the last copy and `ks_get` returned the first. Import no longer writes a second card with an id another topic already holds.
 - Zero-downtime rebuild: `ks index rebuild` writes a new index (`<prefix>idx:v2:<ms>-<rand>` over `<prefix>doc:v2:<same>:<id>`), checks its document count against the cards written, then switches the meta to it in one atomic step and drops the older builds. A rebuild that fails before the switch (including the count check) removes its own build and exits non-zero while the previous index keeps serving. Concurrent rebuilds stay excluded by the existing lock with a TTL.
 - Index schema version 2. Search and `ks_get` refuse an index built for another schema version (such as one built by ks 0.3.0) with a "run `ks index rebuild`" message; the next rebuild removes the old `<prefix>idx` and `<prefix>card:*` keys.
+- The golden query format (`examples/sample-data/queries.json`) gains `type`, `partial` (grade 1 labels), `evidence` and `decoy`. `top` is asserted only for the queries that carry it. G05's second card is now a `partial` label.
 
 ## [0.3.0] - 2026-11-17
 
