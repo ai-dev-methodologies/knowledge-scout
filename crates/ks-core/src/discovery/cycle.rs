@@ -1,0 +1,247 @@
+//! One poll cycle: plan → providers → selection → queue, and the fetch events that come back from the collector.
+//!
+//! Write order is what makes a crash safe: candidates, decisions and queue rows are appended before the channel rows
+//! that move the markers. A cycle killed in between lists the same articles again next time, and they are dropped
+//! as duplicates; it never skips past articles it did not record.
+use super::calibrate;
+use super::clock::Ts;
+use super::novelty::Novelty;
+use super::provider::{PollRequest, Provider, ChannelRef, Stop};
+use super::schedule::{self, after_poll, plan, truncate_at_marker, PollOutcome};
+use super::select::{select, Incoming};
+use super::store::{append_jsonl, latest_by_id, Band, CalibrationRow, ChannelRow, Dir, FetchKind, Lock, PollRow, QueueRow, QueueState, State};
+use crate::Result;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
+
+/// The providers of this run, by the channel kinds they serve.
+#[derive(Default)]
+pub struct ProviderSet {
+    entries: Vec<(String, Vec<String>, Box<dyn Provider>)>,
+}
+
+impl ProviderSet {
+    pub fn add(&mut self, name: &str, kinds: &[&str], p: Box<dyn Provider>) {
+        self.entries.push((name.to_string(), kinds.iter().map(|k| k.to_string()).collect(), p));
+    }
+
+    /// Every channel kind some provider serves.
+    pub fn kinds(&self) -> HashSet<String> {
+        self.entries.iter().flat_map(|e| e.1.iter().cloned()).collect()
+    }
+
+    fn get(&mut self, kind: &str) -> Option<(&str, &mut Box<dyn Provider>)> {
+        self.entries.iter_mut().find(|e| e.1.iter().any(|k| k == kind)).map(|e| (e.0.as_str(), &mut e.2))
+    }
+}
+
+/// Queue rows to append for the collector's events.
+#[derive(Debug, Clone, Default)]
+pub struct Ingest {
+    pub queue: Vec<QueueRow>,
+    /// Events for ids that are not in the queue.
+    pub unknown: usize,
+    /// Ids whose latest event says the collector stopped (signed out or blocked).
+    pub collector_stops: usize,
+}
+
+/// The queue state each id's latest fetch event implies. `login_required` and `blocked` mean the collector stopped
+/// before the article: it stays pending. Idempotent: an event already reflected in the queue adds nothing.
+pub fn ingest_fetch_events(st: &State) -> Ingest {
+    let mut out = Ingest::default();
+    for (id, ev) in latest_by_id(st.events.clone(), |e| e.id.clone()) {
+        let Some(q) = st.queue.get(&id) else {
+            out.unknown += 1;
+            continue;
+        };
+        let state = match ev.event {
+            FetchKind::Fetched => QueueState::Fetched,
+            FetchKind::Failed => QueueState::Failed,
+            FetchKind::Noise => QueueState::Noise,
+            FetchKind::LoginRequired | FetchKind::Blocked => {
+                out.collector_stops += 1;
+                continue;
+            }
+        };
+        if q.state != state {
+            out.queue.push(QueueRow { state, ..q.clone() });
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Polled {
+    pub channel: String,
+    pub provider: String,
+    pub status: String,
+    pub items: u64,
+    pub new_items: u64,
+    pub pages_used: u32,
+    pub reached_marker: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Stopped {
+    pub provider: String,
+    pub channel: String,
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct PollReport {
+    pub polled: Vec<Polled>,
+    /// Providers that stopped this cycle; their remaining channels wait for the next one.
+    pub stopped: Vec<Stopped>,
+    /// Chosen channels that were not polled, and why.
+    pub not_polled: Vec<(String, String)>,
+    pub accepted: usize,
+    pub review: usize,
+    pub rejected: usize,
+    pub dropped: BTreeMap<String, u64>,
+    pub queue_updates_from_fetch_events: usize,
+    pub calibration: Option<CalibrationRow>,
+    pub new_channels: Vec<String>,
+    pub promoted_channels: Vec<String>,
+    pub retirement_proposals: Vec<schedule::Proposal>,
+    pub new_topic_signals: Vec<schedule::Signal>,
+}
+
+impl PollReport {
+    /// A provider needs a person (blocked or signed out).
+    pub fn needs_human(&self) -> bool {
+        self.stopped.iter().any(|s| s.status == Stop::Blocked.as_str())
+    }
+}
+
+/// Insert rows into `st` and append them to `path`.
+fn put_channels(dir: &Dir, st: &mut State, rows: Vec<ChannelRow>) -> Result<()> {
+    append_jsonl(&dir.channels(), &rows)?;
+    for r in rows {
+        st.channels.insert(r.id.clone(), r);
+    }
+    Ok(())
+}
+
+/// What one channel's poll left for after the selection.
+struct Pending {
+    channel: ChannelRow,
+    provider: String,
+    items: u64,
+    pages_used: u32,
+    marker: Option<super::store::Marker>,
+    reached_marker: bool,
+    status: String,
+    detail: Option<String>,
+}
+
+/// Run one cycle on `dir` and append its rows. Holds the directory lock throughout.
+pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, now: Ts, max_channels: Option<usize>) -> Result<PollReport> {
+    let _lock = Lock::acquire(dir)?;
+    let mut st = State::load(dir)?;
+    let mut report = PollReport::default();
+
+    // what the collector reported since the last cycle, then calibration, then the channel table
+    let ing = ingest_fetch_events(&st);
+    append_jsonl(&dir.queue(), &ing.queue)?;
+    report.queue_updates_from_fetch_events = ing.queue.len();
+    for q in ing.queue {
+        st.queue.insert(q.id.clone(), q);
+    }
+    if let Some(row) = calibrate::adjust(&st, now) {
+        append_jsonl(&dir.calibration(), std::slice::from_ref(&row))?;
+        st.calibration.push(row.clone());
+        report.calibration = Some(row);
+    }
+    let seeds = schedule::missing_seed_channels(&st);
+    put_channels(dir, &mut st, seeds)?;
+    let counted = schedule::recount(&st);
+    put_channels(dir, &mut st, counted)?;
+
+    // plan and poll
+    let cfg = st.config.scheduler.clone();
+    let p = plan(&st, now, &providers.kinds());
+    let mut left = p.budget.remaining;
+    let mut stopped: HashSet<String> = HashSet::new();
+    let mut incoming: Vec<Incoming> = vec![];
+    let mut pending: Vec<Pending> = vec![];
+    for e in p.entries.iter().filter(|e| e.chosen).take(max_channels.unwrap_or(usize::MAX)) {
+        let ch = st.channels[&e.channel].clone();
+        let Some((name, provider)) = providers.get(&ch.kind) else { continue };
+        let name = name.to_string();
+        if stopped.contains(&name) {
+            report.not_polled.push((ch.id.clone(), format!("provider {name} stopped earlier in this cycle")));
+            continue;
+        }
+        let max_pages = cfg.max_pages_per_poll.min(left);
+        if max_pages == 0 {
+            report.not_polled.push((ch.id.clone(), "no discovery pages left today".into()));
+            continue;
+        }
+        let req = PollRequest { version: 1, op: "poll".into(), channel: ChannelRef { id: ch.id.clone(), kind: ch.kind.clone(), arg: ch.arg.clone() }, marker: ch.marker.clone(), max_pages };
+        let res = provider.poll(&req);
+        // a provider that stopped without a poll_end but listed items did load pages: count the most it may have
+        let pages_used = res.end.as_ref().map_or(if res.items.is_empty() { 0 } else { max_pages }, |e| e.pages_used);
+        left = left.saturating_sub(pages_used);
+        // the marker is enforced here too: nothing at or below it is new
+        let (kept, reached) = truncate_at_marker(res.items, ch.marker.as_ref());
+        let reached_marker = reached || res.end.as_ref().is_some_and(|e| e.reached_marker);
+        let (status, detail) = match &res.stop {
+            Some((s, d)) => {
+                stopped.insert(name.clone());
+                report.stopped.push(Stopped { provider: name.clone(), channel: ch.id.clone(), status: s.as_str().into(), detail: d.clone() });
+                (s.as_str().to_string(), Some(d.clone()))
+            }
+            None => ("ok".to_string(), res.end.as_ref().and_then(|e| e.detail.clone()).filter(|d| !d.is_empty())),
+        };
+        pending.push(Pending { provider: name, items: kept.len() as u64, pages_used, marker: if res.stop.is_none() { res.end.and_then(|e| e.marker) } else { None }, reached_marker, status, detail, channel: ch.clone() });
+        incoming.extend(kept.into_iter().map(|item| Incoming { channel: ch.id.clone(), topic: ch.topic.clone(), item }));
+    }
+
+    // select, then record: candidates, decisions and queue first, channel markers last
+    let sel = select(&st, &incoming, novelty, now);
+    append_jsonl(&dir.candidates(), &sel.candidates)?;
+    append_jsonl(&dir.decisions(), &sel.decisions)?;
+    append_jsonl(&dir.queue(), &sel.queue)?;
+    for c in &sel.candidates {
+        match c.band {
+            Band::Accept => report.accepted += 1,
+            Band::Review => report.review += 1,
+            Band::Reject => report.rejected += 1,
+        }
+        st.candidates.insert(c.id.clone(), c.clone());
+    }
+    st.decisions.extend(sel.decisions.iter().cloned());
+    for q in &sel.queue {
+        st.queue.insert(q.id.clone(), q.clone());
+    }
+    report.dropped = sel.dropped.clone();
+
+    let poll_id = format!("p-{now}");
+    let mut polls = vec![];
+    for pd in pending {
+        let new_items = sel.new_per_channel.get(&pd.channel.id).copied().unwrap_or(0);
+        let ok = pd.status == "ok";
+        let next = after_poll(&pd.channel, &PollOutcome { items: pd.items, new_items, pages_used: pd.pages_used, marker: pd.marker, ok }, now, &cfg);
+        st.channels.insert(next.id.clone(), next);
+        polls.push(PollRow { poll_id: poll_id.clone(), at: super::clock::format_ts(now), channel: pd.channel.id.clone(), provider: pd.provider.clone(), status: pd.status.clone(), pages_used: pd.pages_used, items: pd.items, new_items, reached_marker: pd.reached_marker, detail: pd.detail });
+        report.polled.push(Polled { channel: pd.channel.id, provider: pd.provider, status: pd.status, items: pd.items, new_items, pages_used: pd.pages_used, reached_marker: pd.reached_marker });
+    }
+    // the polled channels with their new counts, in one row each
+    let recounted: BTreeMap<String, ChannelRow> = schedule::recount(&st).into_iter().map(|c| (c.id.clone(), c)).collect();
+    let touched: Vec<ChannelRow> = st.channels.values().filter(|c| recounted.contains_key(&c.id) || polls.iter().any(|p| p.channel == c.id)).map(|c| recounted.get(&c.id).cloned().unwrap_or_else(|| c.clone())).collect();
+    put_channels(dir, &mut st, touched)?;
+    append_jsonl(&dir.polls(), &polls)?;
+
+    // let the channel table follow what was accepted
+    let promoted = schedule::promotions(&st);
+    report.promoted_channels = promoted.iter().map(|c| c.id.clone()).collect();
+    put_channels(dir, &mut st, promoted)?;
+    let expanded = schedule::expansions(&st, providers.kinds().contains(&cfg.expand_kind));
+    report.new_channels = expanded.iter().map(|c| c.id.clone()).collect();
+    put_channels(dir, &mut st, expanded)?;
+    report.retirement_proposals = schedule::retirement_proposals(&st);
+    report.new_topic_signals = schedule::new_topic_signals(&st, now);
+    Ok(report)
+}

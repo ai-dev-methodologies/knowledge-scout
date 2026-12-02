@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod card;
 pub mod collect;
+pub mod discovery;
 pub mod eval;
 pub mod fusion;
 pub mod index;

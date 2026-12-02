@@ -1,4 +1,5 @@
 mod browser;
+mod discover;
 mod eval;
 mod fusion;
 mod http;
@@ -77,6 +78,9 @@ enum Cmd {
     /// Web collection
     #[command(subcommand)]
     Research(browser::ResearchCmd),
+    /// Choose what to collect: plan and poll channels, score candidates, review, queue
+    #[command(subcommand)]
+    Discover(discover::DiscoverCmd),
 }
 
 #[derive(Subcommand)]
@@ -322,6 +326,7 @@ fn main() -> ExitCode {
         Cmd::Resume { p } => browser::resume(p),
         Cmd::Status { p } => browser::status(p),
         Cmd::Research(c) => browser::research(c),
+        Cmd::Discover(c) => discover::run(c),
     };
     match res {
         Ok(code) => code,

@@ -129,7 +129,7 @@ fn exe() -> Result<std::path::PathBuf> {
 }
 
 /// Start/reuse the daemon, then send `req`. `Err(v)` is a JSON answer to print as is.
-fn call(c: &Client, mode: Mode, req: Value) -> Result<Value> {
+pub(crate) fn call(c: &Client, mode: Mode, req: Value) -> Result<Value> {
     if let Err(v) = c.ensure(&exe()?, mode) {
         return Ok(v);
     }
