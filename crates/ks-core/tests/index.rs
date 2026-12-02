@@ -173,14 +173,18 @@ fn rebuild_loads_cards_and_meta() {
     let rep = idx.rebuild(&all, &vocab(), Some(&env.tmp)).unwrap();
     assert_eq!((rep.cards, rep.eligible, rep.git_sha.clone()), (9, 8, None));
     let meta = idx.meta().unwrap();
-    assert_eq!(meta.get("schema_version").map(String::as_str), Some("1"));
+    assert_eq!(meta.get("schema_version").map(String::as_str), Some(ks_core::index::SCHEMA_VERSION));
     assert_eq!(meta.get("card_count").map(String::as_str), Some("9"));
     assert_eq!(meta.get("eligible_count").map(String::as_str), Some("8"));
     assert!(!meta.contains_key("git_sha"));
     let mut con = env.raw();
-    assert_eq!(key_count(&mut con, &format!("{}card:*", env.prefix)), 9);
+    // the documents live under the build's own key prefix, which the meta names together with its index
+    let docs = meta["doc_prefix"].clone();
+    assert!(docs.starts_with(&format!("{}doc:v{}:", env.prefix, ks_core::index::SCHEMA_VERSION)), "{docs}");
+    assert!(meta["index"].starts_with(&format!("{}idx:v{}:", env.prefix, ks_core::index::SCHEMA_VERSION)), "{meta:?}");
+    assert_eq!(key_count(&mut con, &format!("{docs}*")), 9);
     let id = &all[0].id;
-    let doc: String = redis::cmd("JSON.GET").arg(format!("{}card:{id}", env.prefix)).arg("$.terms").arg("$.eligible").query(&mut con).unwrap();
+    let doc: String = redis::cmd("JSON.GET").arg(format!("{docs}{id}")).arg("$.terms").arg("$.eligible").query(&mut con).unwrap();
     assert!(doc.contains("redis") && doc.contains("ttl") && doc.contains("langchain"), "{doc}");
 }
 
@@ -193,15 +197,18 @@ fn rebuild_is_idempotent_and_drops_stale_cards() {
     let mut first = idx.meta().unwrap();
     idx.rebuild(&all, &vocab(), None).unwrap();
     let mut second = idx.meta().unwrap();
-    // every rebuild gets a new build_id (so a search can tell it was rebuilt meanwhile); everything else is the same
-    let (a, b) = (first.remove("build_id").unwrap(), second.remove("build_id").unwrap());
-    assert_ne!(a, b);
+    // every rebuild gets a new build_id (so a search can tell it was rebuilt meanwhile) and its own index and document
+    // prefix; everything else is the same
+    for k in ["build_id", "index", "doc_prefix"] {
+        let (a, b) = (first.remove(k).unwrap(), second.remove(k).unwrap());
+        assert_ne!(a, b, "{k}");
+    }
     assert_eq!(second, first);
     let mut con = env.raw();
-    assert_eq!(key_count(&mut con, &format!("{}card:*", env.prefix)), 9);
+    assert_eq!(key_count(&mut con, &format!("{}doc:*", env.prefix)), 9, "the previous build's documents are gone");
     // fewer cards: the removed ones disappear from keys and from the index
     idx.rebuild(&all[..2], &vocab(), None).unwrap();
-    assert_eq!(key_count(&mut con, &format!("{}card:*", env.prefix)), 2);
+    assert_eq!(key_count(&mut con, &format!("{}doc:*", env.prefix)), 2);
     assert_eq!(idx.meta().unwrap().get("card_count").map(String::as_str), Some("2"));
     let res = idx.search(&vocab(), &[q("Q", "x", Some(&["ttl"]))], 40).unwrap();
     assert_eq!(res[0].l1_cards, 2);
@@ -588,7 +595,7 @@ fn search_is_refused_for_an_index_without_fingerprints_and_for_a_missing_index()
 
 /// A Redis user limited to this test's keys that may run the commands a rebuild needs except `refused`, so a rebuild
 /// through it fails at that step the way a real server error would. No @dangerous or @admin command, except
-/// FT.DROPINDEX (in @dangerous, and the rebuild's second step). Removed again on drop; a test run that is killed
+/// FT.DROPINDEX (in @dangerous, and a step of every rebuild). Removed again on drop; a test run that is killed
 /// (SIGKILL) never drops it, so a `kstest-*user` can be left behind: remove it with `ACL DELUSER`.
 struct RefusingUser { url: String, name: String, admin: redis::Connection }
 impl RefusingUser {
@@ -618,23 +625,100 @@ fn rebuild_through(url: &str, prefix: &str, vocab_file: &std::path::Path, cards_
 }
 
 #[test]
-fn a_rebuild_that_fails_half_way_leaves_no_meta_so_every_search_is_refused() {
+fn a_rebuild_that_fails_before_the_switch_keeps_the_old_index_serving() {
     let Some(env) = Env::new() else { return };
     let (vocab_file, dir) = on_disk(&env.tmp);
     let mut idx = env.index();
-    // Redis refuses one step of the rebuild, in the order the rebuild takes them: dropping the index, finding the old
-    // card keys, deleting them, creating the index, writing a card document, writing the final meta. Whichever step
-    // fails, the meta of the previous, complete build must not vouch for what is there now.
-    for refused in ["ft.dropindex", "scan", "unlink", "ft.create", "json.set", "hset"] {
+    let v = Vocab::load(&vocab_file).unwrap();
+    let qs = queries();
+    // Redis refuses one step of the rebuild, in the order the rebuild takes them before it switches: creating the new
+    // index, writing a card document, counting the new index (verification), staging the new meta, swapping it in.
+    // Whichever step fails, the previous complete build keeps serving, and the half-built one is removed.
+    for refused in ["ft.create", "json.set", "ft.search", "hset", "rename"] {
         rebuild_from_disk(&mut idx, &vocab_file, &dir);
-        assert_eq!(stale(&mut idx, &vocab_file, &dir), Ok(()), "{refused}: current before the failed rebuild");
+        let meta = idx.meta().unwrap();
+        let now = Fingerprints::of_files(&vocab_file, &dir).unwrap();
+        let checked = idx.check_fresh(&now, HINT).unwrap();
+        let before: Vec<_> = idx.search_checked(&checked, &v, &qs, 40).unwrap().into_iter().map(|r| r.into_result()).collect();
         let user = RefusingUser::new(&env, refused);
         let e = rebuild_through(&user.url, &env.prefix, &vocab_file, &dir).unwrap_err().to_string();
         assert!(e.to_lowercase().contains(refused), "{refused}: the rebuild failed for another reason: {e}");
-        assert!(idx.meta().unwrap().is_empty(), "{refused}: the old meta survived a failed rebuild");
-        let e = stale(&mut idx, &vocab_file, &dir).unwrap_err();
-        assert!(e.contains("does not exist") && e.contains(HINT), "{refused}: {e}");
+        assert_eq!(idx.meta().unwrap(), meta, "{refused}: the meta of the serving build changed");
+        let checked = idx.check_fresh(&now, HINT).unwrap_or_else(|e| panic!("{refused}: search refused after a failed rebuild: {e}"));
+        assert_eq!(idx.search_checked(&checked, &v, &qs, 40).unwrap().into_iter().map(|r| r.into_result()).collect::<Vec<_>>(), before, "{refused}: the old index no longer serves the same results");
+        let mut con = env.raw();
+        assert_eq!(key_count(&mut con, &format!("{}doc:*", env.prefix)), 3, "{refused}: documents of the failed build were left behind");
+        assert_eq!(key_count(&mut con, &format!("{}meta-next", env.prefix)), 0, "{refused}: the staged meta was left behind");
+        let builds: Vec<String> = redis::cmd("SMEMBERS").arg(format!("{}builds", env.prefix)).query(&mut con).unwrap();
+        assert_eq!(builds, vec![meta["index"].clone()], "{refused}: the failed build is still registered");
     }
+}
+
+#[test]
+fn a_rebuild_whose_cleanup_fails_still_switches_and_the_next_rebuild_removes_the_leftover() {
+    let Some(env) = Env::new() else { return };
+    let (vocab_file, dir) = on_disk(&env.tmp);
+    let mut idx = env.index();
+    // the steps after the switch: dropping the old index, finding its documents, deleting them
+    for refused in ["ft.dropindex", "scan", "unlink"] {
+        rebuild_from_disk(&mut idx, &vocab_file, &dir);
+        let old = idx.meta().unwrap();
+        let user = RefusingUser::new(&env, refused);
+        let rep = rebuild_through(&user.url, &env.prefix, &vocab_file, &dir).unwrap_or_else(|e| panic!("{refused}: {e}"));
+        let warning = serde_json::to_value(&rep).unwrap()["cleanup_error"].as_str().unwrap_or_default().to_string();
+        assert!(warning.to_lowercase().contains(refused), "{refused}: the failed cleanup is reported: {warning:?}");
+        let new = idx.meta().unwrap();
+        assert_ne!(new["index"], old["index"], "{refused}: the new build serves");
+        assert_eq!(stale(&mut idx, &vocab_file, &dir), Ok(()));
+        // the next rebuild removes every build but its own
+        rebuild_from_disk(&mut idx, &vocab_file, &dir);
+        let cur = idx.meta().unwrap();
+        let mut con = env.raw();
+        assert_eq!(key_count(&mut con, &format!("{}doc:*", env.prefix)), 3, "{refused}");
+        let builds: Vec<String> = redis::cmd("SMEMBERS").arg(format!("{}builds", env.prefix)).query(&mut con).unwrap();
+        assert_eq!(builds, vec![cur["index"].clone()], "{refused}");
+        for gone in [&old["index"], &new["index"]] {
+            assert!(redis::cmd("FT.INFO").arg(gone).query::<redis::Value>(&mut con).is_err(), "{refused}: {gone} still exists");
+        }
+    }
+}
+
+#[test]
+fn check_fresh_refuses_an_index_built_with_another_schema_version() {
+    let Some(env) = Env::new() else { return };
+    let (vocab_file, dir) = on_disk(&env.tmp);
+    let mut idx = env.index();
+    rebuild_from_disk(&mut idx, &vocab_file, &dir);
+    assert_eq!(stale(&mut idx, &vocab_file, &dir), Ok(()));
+    let meta = format!("{}meta", env.prefix);
+    redis::cmd("HSET").arg(&meta).arg("schema_version").arg("1").query::<()>(&mut env.raw()).unwrap();
+    let e = stale(&mut idx, &vocab_file, &dir).unwrap_err();
+    assert!(e.contains("schema 1") && e.contains(&format!("schema {}", ks_core::index::SCHEMA_VERSION)) && e.contains(HINT), "{e}");
+    redis::cmd("HDEL").arg(&meta).arg("schema_version").query::<()>(&mut env.raw()).unwrap();
+    let e = stale(&mut idx, &vocab_file, &dir).unwrap_err();
+    assert!(e.contains("schema") && e.contains(HINT), "{e}");
+    rebuild_from_disk(&mut idx, &vocab_file, &dir);
+    assert_eq!(stale(&mut idx, &vocab_file, &dir), Ok(()));
+}
+
+#[test]
+fn a_rebuild_replaces_an_index_in_the_old_layout() {
+    let Some(env) = Env::new() else { return };
+    let (vocab_file, dir) = on_disk(&env.tmp);
+    let mut idx = env.index();
+    let mut con = env.raw();
+    // what ks 0.3.0 left: one index named <prefix>idx over <prefix>card:<id>, and a schema 1 meta
+    let (legacy, legacy_doc) = (format!("{}idx", env.prefix), format!("{}card:0123456789abcdef", env.prefix));
+    redis::cmd("FT.CREATE").arg(&legacy).arg("ON").arg("JSON").arg("PREFIX").arg(1).arg(format!("{}card:", env.prefix)).arg("SCHEMA").arg("$.id").arg("AS").arg("id").arg("TAG").query::<()>(&mut con).unwrap();
+    redis::cmd("JSON.SET").arg(&legacy_doc).arg("$").arg(r#"{"id":"0123456789abcdef"}"#).query::<()>(&mut con).unwrap();
+    redis::cmd("HSET").arg(format!("{}meta", env.prefix)).arg("schema_version").arg("1").arg("build_id").arg("x").arg("vocab_fp").arg("v").arg("cards_fp").arg("c").query::<()>(&mut con).unwrap();
+    let e = stale(&mut idx, &vocab_file, &dir).unwrap_err();
+    assert!(e.contains("schema 1") && e.contains(HINT), "{e}");
+    rebuild_from_disk(&mut idx, &vocab_file, &dir);
+    assert_eq!(stale(&mut idx, &vocab_file, &dir), Ok(()));
+    assert!(redis::cmd("FT.INFO").arg(&legacy).query::<redis::Value>(&mut con).is_err(), "the old index is dropped");
+    assert_eq!(key_count(&mut con, &format!("{}card:*", env.prefix)), 0, "the old documents are deleted");
+    assert_eq!(key_count(&mut con, &format!("{}doc:*", env.prefix)), 3);
 }
 
 #[test]

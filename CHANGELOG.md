@@ -2,6 +2,18 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). Verification evidence for a release (commit, CI run, review verdict) goes in the GitHub Release notes, not in this file.
 
+## [Unreleased]
+
+### Added
+- `ks card import --strict` and `ks index rebuild --strict`: exit 1 when any card is excluded by the validation gate (below). `rebuild --strict` writes nothing to Redis.
+
+### Changed
+- Validation gate: `ks card import` and `ks index rebuild` check every card with the `ks card validate` rules before anything is written. Import reports invalid cards under `invalid` and writes nothing for them; rebuild lists excluded files under `excluded` (`path`, `kind`, `errors`) and prints a summary on stderr. By default both exit 0; `--strict` turns exclusions into exit 1.
+- One bad card file no longer blocks a rebuild: an unreadable or unparsable file is excluded (`kind` `unreadable` or `unparsable`) and the other cards are indexed, so search is never refused because of a single file.
+- Duplicate card ids (the same source filed under two topics): the first file in sorted path order is served, the other is reported (`kind` `duplicate`; `ks card validate` exits 1). Search and `ks_get` apply the same rule, so `ks_get` returns the card search ranked; before, the index kept the last copy and `ks_get` returned the first. Import no longer writes a second card with an id another topic already holds.
+- Zero-downtime rebuild: `ks index rebuild` writes a new index (`<prefix>idx:v2:<ms>-<rand>` over `<prefix>doc:v2:<same>:<id>`), checks its document count against the cards written, then switches the meta to it in one atomic step and drops the older builds. A rebuild that fails before the switch (including the count check) removes its own build and exits non-zero while the previous index keeps serving. Concurrent rebuilds stay excluded by the existing lock with a TTL.
+- Index schema version 2. Search and `ks_get` refuse an index built for another schema version (such as one built by ks 0.3.0) with a "run `ks index rebuild`" message; the next rebuild removes the old `<prefix>idx` and `<prefix>card:*` keys.
+
 ## [0.3.0] - 2026-11-17
 
 ### Added

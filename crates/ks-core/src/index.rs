@@ -11,6 +11,24 @@
 //!   match anywhere, so every eligible card is fetched.
 //!
 //! The Rust matcher then re-checks every candidate, so extra candidates cost time but never change the output.
+//!
+//! Keys, all under one prefix (`KS_KEY_PREFIX`, default `ks:`; `<P>` below):
+//!
+//! * `<P>meta` (HASH): the build that serves. `schema_version`, card counts, `build_id`, the input fingerprints, and the
+//!   `index` and `doc_prefix` of that build. Searches read it first and again at the end (`check_fresh`,
+//!   `search_checked`);
+//! * one build per rebuild: the RediSearch index `<P>idx:v<schema>:<ms>-<rand>` over the JSON documents
+//!   `<P>doc:v<schema>:<ms>-<rand>:<card id>`;
+//! * `<P>builds` (SET): every build index that may exist, registered before it is created, so a build that crashed half
+//!   way is still found and removed;
+//! * `<P>meta-next` (HASH, transient), `<P>rebuild-lock` (string with a TTL), `<P>apply` (the application stream) and
+//!   `<P>auth:*` (API keys, see `auth`).
+//!
+//! A rebuild never touches the build that serves until the new one is complete: it writes and verifies a new build, then
+//! switches `<P>meta` to it in one step (RENAME of the staged `<P>meta-next`, while the lock still holds the rebuild's
+//! token), and only then drops the other builds. A rebuild that fails before the switch removes its own build and the
+//! old one keeps serving. Index schema 1 (ks 0.3.0 and earlier: one index `<P>idx` over `<P>card:<id>`, rebuilt in
+//! place) is refused by `check_fresh` and removed by the next rebuild.
 use crate::card::Card;
 use crate::collect::{card_terms, md_paths, query_terms, rank_entries, unknown_terms, Entry, Found, Query, QueryTerms, Ranking, NON_WORD};
 use crate::vocab::Vocab;
@@ -21,9 +39,12 @@ use serde_json::{json, Map};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const SCHEMA_VERSION: &str = "1";
+/// The index layout this binary writes and reads (see the module docs). `check_fresh` and `check_schema` refuse an index
+/// whose meta records another version: bump it whenever the key layout, the document shape or the candidate query
+/// changes, so an index built by another `ks` is rebuilt instead of silently searched.
+pub const SCHEMA_VERSION: &str = "2";
 pub const VERDICTS: [&str; 5] = ["A", "B", "C", "excluded", "unknown"];
 pub const OUTCOMES: [&str; 3] = ["success", "failed", "partial"];
 pub const MAX_TEXT_BYTES: usize = 2048;
@@ -40,10 +61,48 @@ const REBUILD_LOCK_MS: u64 = 15 * 60 * 1000;
 /// Delete the lock only while it still holds the caller's token, in one step (a lock that expired and was taken by
 /// another rebuild is left alone).
 const UNLOCK_LUA: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
-/// Replace the meta hash (KEYS[2]) with the field/value pairs ARGV[2..] only while the lock (KEYS[1]) still holds the
-/// caller's token ARGV[1], in one step; returns 1 when written. Deleted first, so no field of an earlier meta is left.
-const WRITE_META_LUA: &str = "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end \
-     redis.call('DEL', KEYS[2]) redis.call('HSET', KEYS[2], unpack(ARGV, 2)) return 1";
+/// The switch: replace the meta hash (KEYS[3]) with the staged one (KEYS[2]) only while the lock (KEYS[1]) still holds
+/// the caller's token ARGV[1]; returns 1 when switched. RENAME is one atomic step that either happens whole or not at
+/// all, so no search ever reads a half-written meta, and no field of the earlier meta is left.
+const SWITCH_META_LUA: &str = "if redis.call('GET', KEYS[1]) ~= ARGV[1] then redis.call('DEL', KEYS[2]) return 0 end \
+     redis.call('RENAME', KEYS[2], KEYS[3]) return 1";
+
+/// One build of the index: its RediSearch index and the key prefix of its JSON documents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Build {
+    index: String,
+    docs: String,
+}
+
+impl Build {
+    /// A new build under `prefix`: `<prefix>idx:v<schema>:<unix ms>-<8 hex>` over `<prefix>doc:v<schema>:<same tag>:`.
+    /// The random part keeps two builds apart even if the clock repeats a millisecond.
+    fn new(prefix: &str) -> Result<Build> {
+        let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let tag = format!("v{SCHEMA_VERSION}:{ms}-{}", &random_hex()?[..8]);
+        Ok(Build { index: format!("{prefix}idx:{tag}"), docs: format!("{prefix}doc:{tag}:") })
+    }
+
+    /// The build a meta names, if it names one (index schema 2 always does).
+    fn of_meta(meta: &BTreeMap<String, String>) -> Option<Build> {
+        Some(Build { index: meta.get("index")?.clone(), docs: meta.get("doc_prefix")?.clone() })
+    }
+}
+
+/// The schema check shared by `check_fresh` and `check_schema`.
+fn schema_matches(meta: &BTreeMap<String, String>, rebuild_hint: &str) -> Result<()> {
+    match meta.get("schema_version") {
+        Some(v) if v == SCHEMA_VERSION => Ok(()),
+        v => Err(Error::msg(format!(
+            "redis: the card index was built for index schema {} but this `ks` reads index schema {SCHEMA_VERSION} (it was built by another `ks` version); run `{rebuild_hint}`",
+            v.map_or("(none)", String::as_str)
+        ))),
+    }
+}
+
+fn missing_index() -> Error {
+    Error::msg("redis: the card index does not exist; run `ks index rebuild --data <dir>` first (it reads <dir>/vocab/terms.yaml|yml|json, or pass --vocab <file>)")
+}
 
 /// 128 random bits as hex, for rebuild lock tokens and build ids.
 fn random_hex() -> Result<String> {
@@ -91,6 +150,10 @@ pub struct RebuildReport {
     pub eligible: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_sha: Option<String>,
+    /// Set when the new build serves but removing the older builds failed. They waste memory only; the next rebuild
+    /// removes them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup_error: Option<String>,
 }
 
 /// What an index was built from, as two cheap fingerprints: `rebuild_with` stores them in `meta`, `check_fresh` compares
@@ -282,9 +345,9 @@ impl Index {
         cmd.query(&mut self.con).map_err(rerr)
     }
 
-    fn drop_index(&mut self) -> Result<()> {
-        let name = self.k("idx");
-        match redis::cmd("FT.DROPINDEX").arg(&name).query::<()>(&mut self.con) {
+    /// FT.DROPINDEX (the documents stay; callers delete them), a missing index included.
+    fn drop_index(&mut self, name: &str) -> Result<()> {
+        match redis::cmd("FT.DROPINDEX").arg(name).query::<()>(&mut self.con) {
             Ok(()) => Ok(()),
             Err(e) if ["index not found", "unknown index", "no such index"].iter().any(|m| e.to_string().to_lowercase().contains(m)) => Ok(()),
             Err(e) => Err(rerr(e)),
@@ -292,9 +355,15 @@ impl Index {
     }
 
     fn unlink_matching(&mut self, pattern: &str) -> Result<()> {
+        self.unlink_matching_if(pattern, |_| true)
+    }
+
+    /// UNLINK every key that matches the glob `pattern` and for which `unlink` returns true.
+    fn unlink_matching_if(&mut self, pattern: &str, unlink: impl Fn(&str) -> bool) -> Result<()> {
         let mut cursor: u64 = 0;
         loop {
-            let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN").arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(1000).query(&mut self.con).map_err(rerr)?;
+            let (next, mut keys): (u64, Vec<String>) = redis::cmd("SCAN").arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(1000).query(&mut self.con).map_err(rerr)?;
+            keys.retain(|k| unlink(k));
             if !keys.is_empty() {
                 redis::cmd("UNLINK").arg(&keys).query::<()>(&mut self.con).map_err(rerr)?;
             }
@@ -305,7 +374,10 @@ impl Index {
         }
     }
 
-    /// Drop and recreate the index and every card document, then write `meta`. The application stream is kept.
+    /// Build a new index over `cards`, verify it, switch `meta` to it, then drop the older builds (see the module docs);
+    /// until the switch the build that serves now keeps serving, also when this rebuild fails. One document per card id:
+    /// the first card with an id wins, the rule `pool::load_pool` and `ks_get` apply. The application stream and the API
+    /// keys are kept. Cards are not validated here: `ks index rebuild` passes the cards `pool::load_pool` accepted.
     /// The `terms` TAG is `collect::card_terms(card, vocab)`, the same terms file matching uses, so the vocabulary at
     /// rebuild time is the one `search` must be given: after the vocabulary changes, rebuild.
     /// The `meta` written here has no fingerprints, so `check_fresh` refuses it; `ks` uses `rebuild_with`.
@@ -355,34 +427,12 @@ impl Index {
     }
 
     fn rebuild_locked(&mut self, token: &str, cards: &[Card], vocab: &Vocab, data_dir: Option<&Path>, fp: Option<&Fingerprints>) -> Result<RebuildReport> {
-        let (idx, card_prefix, meta) = (self.k("idx"), self.k("card:"), self.k("meta"));
-        // first: a rebuild that fails half way must not leave the old meta (and its fingerprints) vouching for a partial
-        // index, and a search that read it before must see it gone (see `search_checked`)
-        self.q::<()>(redis::cmd("DEL").arg(&meta))?;
-        self.drop_index()?;
-        let card_pat = format!("{}card:*", glob_escape(&self.prefix));
-        self.unlink_matching(&card_pat)?;
-        let mut create = redis::cmd("FT.CREATE");
-        create.arg(&idx).arg("ON").arg("JSON").arg("PREFIX").arg(1).arg(&card_prefix).arg("STOPWORDS").arg(0).arg("SCHEMA");
-        create.arg("$.terms[*]").arg("AS").arg("terms").arg("TAG");
-        create.arg("$.eligible").arg("AS").arg("eligible").arg("TAG");
-        for f in TEXT_FIELDS {
-            create.arg(format!("$.{f}")).arg("AS").arg(f).arg("TEXT").arg("NOSTEM").arg("WITHSUFFIXTRIE");
-        }
-        self.q::<()>(&create)?;
-
         let mut seen: HashSet<&str> = HashSet::new();
-        let unique: Vec<&Card> = cards.iter().rev().filter(|c| seen.insert(c.id.as_str())).collect();
-        for chunk in unique.chunks(BATCH) {
-            let mut pipe = redis::pipe();
-            for c in chunk {
-                pipe.cmd("JSON.SET").arg(format!("{card_prefix}{}", c.id)).arg("$").arg(doc(c, vocab).to_string()).ignore();
-            }
-            pipe.query::<()>(&mut self.con).map_err(rerr)?;
-        }
+        let unique: Vec<&Card> = cards.iter().filter(|c| seen.insert(c.id.as_str())).collect();
+        let docs: Vec<(String, serde_json::Value)> = unique.iter().map(|c| (c.id.clone(), doc(c, vocab))).collect();
         let eligible = unique.iter().filter(|c| c.skip_reason.is_none()).count();
         let sha = data_dir.and_then(git_sha);
-        let mut fields: Vec<(&str, String)> = vec![("schema_version", SCHEMA_VERSION.to_string()), ("card_count", unique.len().to_string()), ("eligible_count", eligible.to_string())];
+        let mut fields: Vec<(&str, String)> = vec![("schema_version", SCHEMA_VERSION.to_string()), ("card_count", docs.len().to_string()), ("eligible_count", eligible.to_string())];
         // new on every rebuild, so `search_checked` notices a rebuild even from the very same files
         fields.push(("build_id", random_hex()?));
         if let Some(s) = &sha {
@@ -392,21 +442,118 @@ impl Index {
             fields.push(("vocab_fp", fp.vocab_fp.clone()));
             fields.push(("cards_fp", fp.cards_fp.clone()));
         }
-        self.write_meta(token, &fields)?;
-        Ok(RebuildReport { cards: unique.len(), eligible, git_sha: sha })
+        let cleanup_error = self.build_and_switch(token, &docs, eligible, fields)?;
+        Ok(RebuildReport { cards: docs.len(), eligible, git_sha: sha, cleanup_error })
     }
 
-    /// Replace `meta` with `fields` while `<prefix>rebuild-lock` still holds `token` (`WRITE_META_LUA`). A rebuild whose
-    /// lock expired (and may have been taken by another rebuild meanwhile) writes nothing and fails.
-    fn write_meta(&mut self, token: &str, fields: &[(&str, String)]) -> Result<()> {
-        let (lock, meta) = (self.k("rebuild-lock"), self.k("meta"));
-        let mut cmd = redis::cmd("EVAL");
-        cmd.arg(WRITE_META_LUA).arg(2).arg(&lock).arg(&meta).arg(token);
-        for (k, v) in fields {
-            cmd.arg(*k).arg(v);
+    /// Write `docs` (card id, document) into a new build, verify it holds `docs.len()` documents of which `eligible` are
+    /// eligible, and switch `meta` to it (`meta_fields` plus the build's `index` and `doc_prefix`). Any failure up to
+    /// and including the switch removes the new build and returns the error: the build that served keeps serving. After
+    /// the switch the other builds are dropped; a failure there is returned as `Ok(Some(message))`.
+    fn build_and_switch(&mut self, token: &str, docs: &[(String, serde_json::Value)], eligible: usize, mut meta_fields: Vec<(&str, String)>) -> Result<Option<String>> {
+        let b = Build::new(&self.prefix)?;
+        meta_fields.push(("index", b.index.clone()));
+        meta_fields.push(("doc_prefix", b.docs.clone()));
+        let built = self.write_build(&b, docs).and_then(|()| self.verify_build(&b, docs.len(), eligible)).and_then(|()| self.write_meta(token, &meta_fields));
+        if let Err(e) = built {
+            return Err(match self.remove_build(&b) {
+                Ok(()) => e,
+                Err(c) => Error::msg(format!("{e} (removing the unfinished build {} also failed: {c}; the next rebuild removes it)", b.index)),
+            });
         }
-        let written: i64 = self.q(&cmd)?;
-        if written != 1 {
+        Ok(self.sweep(token, &b).err().map(|e| format!("the new index serves, but the older builds could not be removed: {e}; the next rebuild removes them")))
+    }
+
+    /// Register `b` in `<prefix>builds`, create its index over its (empty) document prefix, then write the documents.
+    fn write_build(&mut self, b: &Build, docs: &[(String, serde_json::Value)]) -> Result<()> {
+        // registered before it exists, so a rebuild that crashes from here on leaves a build the next sweep finds
+        let builds = self.k("builds");
+        self.q::<()>(redis::cmd("SADD").arg(&builds).arg(&b.index))?;
+        let mut create = redis::cmd("FT.CREATE");
+        create.arg(&b.index).arg("ON").arg("JSON").arg("PREFIX").arg(1).arg(&b.docs).arg("STOPWORDS").arg(0).arg("SCHEMA");
+        create.arg("$.terms[*]").arg("AS").arg("terms").arg("TAG");
+        create.arg("$.eligible").arg("AS").arg("eligible").arg("TAG");
+        for f in TEXT_FIELDS {
+            create.arg(format!("$.{f}")).arg("AS").arg(f).arg("TEXT").arg("NOSTEM").arg("WITHSUFFIXTRIE");
+        }
+        self.q::<()>(&create)?;
+        for chunk in docs.chunks(BATCH) {
+            let mut pipe = redis::pipe();
+            for (id, d) in chunk {
+                pipe.cmd("JSON.SET").arg(format!("{}{id}", b.docs)).arg("$").arg(d.to_string()).ignore();
+            }
+            pipe.query::<()>(&mut self.con).map_err(rerr)?;
+        }
+        Ok(())
+    }
+
+    /// The new index must hold every document that was written, with the expected number of eligible ones. A document
+    /// the Query Engine could not index (it counts it as an indexing failure and leaves it out) would otherwise vanish
+    /// from search without an error. The index was created over an empty key prefix before any document was written,
+    /// so each document was indexed as it was written (there is no background scan to wait for): the counts are final.
+    fn verify_build(&mut self, b: &Build, total: usize, eligible: usize) -> Result<()> {
+        let got = (self.count(b, "*")?, self.count(b, "@eligible:{1}")?);
+        if got != (total, eligible) {
+            return Err(Error::msg(format!(
+                "redis: verification failed: the new index {} holds {} cards ({} eligible) but {total} ({eligible} eligible) were written; \
+                 the index that served before keeps serving; see FT.INFO {} (hash_indexing_failures) and rebuild again",
+                b.index, got.0, got.1, b.index
+            )));
+        }
+        Ok(())
+    }
+
+    /// Drop the index of `b`, delete its documents and the staged meta, and unregister it. A missing index is fine.
+    fn remove_build(&mut self, b: &Build) -> Result<()> {
+        self.drop_index(&b.index)?;
+        self.unlink_matching(&format!("{}*", glob_escape(&b.docs)))?;
+        let (next, builds) = (self.k("meta-next"), self.k("builds"));
+        self.q::<()>(redis::cmd("DEL").arg(&next))?;
+        self.q::<()>(redis::cmd("SREM").arg(&builds).arg(&b.index))
+    }
+
+    /// After a switch to `keep`: drop every other registered build and the index of schema 1 (`<prefix>idx`), then
+    /// delete every document that is not `keep`'s (`<prefix>doc:*`, which also catches the documents of a build whose
+    /// index is already gone, and the schema 1 `<prefix>card:*`), and only then unregister the dropped builds. Runs only
+    /// while this rebuild still holds the lock: a rebuild that took an expired lock registers its own build, which must
+    /// not be dropped under it.
+    fn sweep(&mut self, token: &str, keep: &Build) -> Result<()> {
+        let lock = self.k("rebuild-lock");
+        let holder: Option<String> = self.q(redis::cmd("GET").arg(&lock))?;
+        if holder.as_deref() != Some(token) {
+            return Err(Error::msg("the rebuild lock expired, so the other builds were left alone"));
+        }
+        let builds = self.k("builds");
+        let others: Vec<String> = self.q::<Vec<String>>(redis::cmd("SMEMBERS").arg(&builds))?.into_iter().filter(|n| *n != keep.index).collect();
+        for name in &others {
+            self.drop_index(name)?;
+        }
+        let legacy = self.k("idx");
+        self.drop_index(&legacy)?;
+        let (docs, legacy_docs) = (self.k("doc:"), self.k("card:"));
+        let pattern = format!("{}*", glob_escape(&self.prefix));
+        self.unlink_matching_if(&pattern, |k| (k.starts_with(&docs) && !k.starts_with(&keep.docs)) || k.starts_with(&legacy_docs))?;
+        if !others.is_empty() {
+            self.q::<()>(redis::cmd("SREM").arg(&builds).arg(&others))?;
+        }
+        Ok(())
+    }
+
+    /// The switch: stage `fields` as `<prefix>meta-next`, then replace `meta` with it in one step while
+    /// `<prefix>rebuild-lock` still holds `token` (`SWITCH_META_LUA`). A rebuild whose lock expired (and may have been
+    /// taken by another rebuild meanwhile) switches nothing and fails.
+    fn write_meta(&mut self, token: &str, fields: &[(&str, String)]) -> Result<()> {
+        let (lock, next, meta) = (self.k("rebuild-lock"), self.k("meta-next"), self.k("meta"));
+        let mut stage = redis::pipe();
+        stage.cmd("DEL").arg(&next).ignore();
+        stage.cmd("HSET").arg(&next);
+        for (k, v) in fields {
+            stage.arg(*k).arg(v);
+        }
+        stage.ignore();
+        stage.query::<()>(&mut self.con).map_err(rerr)?;
+        let switched: i64 = self.q(redis::cmd("EVAL").arg(SWITCH_META_LUA).arg(3).arg(&lock).arg(&next).arg(&meta).arg(token))?;
+        if switched != 1 {
             return Err(Error::msg(
                 "redis: the rebuild lock expired before this rebuild could write the index meta, so another rebuild may have run at the same time; the meta was not written; rebuild again",
             ));
@@ -421,13 +568,18 @@ impl Index {
 
     /// Fail closed when the index no longer matches the vocabulary file and card files it was built from: `current` are
     /// their fingerprints now (`Fingerprints::of_files`), `rebuild_hint` is the command that rebuilds (shown in the
-    /// error). An index without fingerprints (built by `rebuild`, or by an older `ks`) or without a build id (an older
-    /// `ks`: `search_checked` could not tell a rebuild from the same files) cannot be checked and is refused too. Call it
-    /// right before `search_checked` on every Redis search; the file backend has no index to go stale.
+    /// error). An index built for another `SCHEMA_VERSION` (by another `ks` version) is refused first. An index without
+    /// fingerprints (built by `rebuild`, or by an older `ks`) or without a build id (an older `ks`: `search_checked`
+    /// could not tell a rebuild from the same files) cannot be checked and is refused too. Call it right before
+    /// `search_checked` on every Redis search; the file backend has no index to go stale.
     pub fn check_fresh(&mut self, current: &Fingerprints, rebuild_hint: &str) -> Result<Checked> {
         let meta = self.meta()?;
         if meta.is_empty() {
             return Err(Error::msg(format!("redis: the card index does not exist; run `{rebuild_hint}`")));
+        }
+        schema_matches(&meta, rebuild_hint)?;
+        if Build::of_meta(&meta).is_none() {
+            return Err(Error::msg(format!("redis: the card index meta names no index; run `{rebuild_hint}`")));
         }
         let (Some(vocab_fp), Some(cards_fp), Some(_)) = (meta.get("vocab_fp"), meta.get("cards_fp"), meta.get("build_id")) else {
             return Err(Error::msg(format!(
@@ -443,6 +595,17 @@ impl Index {
             return Ok(Checked(meta));
         }
         Err(Error::msg(format!("redis: the card index is stale: {} changed since it was built; run `{rebuild_hint}`", changed.join(" and "))))
+    }
+
+    /// Refuse an index built for another `SCHEMA_VERSION`, with the command that rebuilds it. For reads that do not go
+    /// through `check_fresh` (`ks_get`), so they refuse the same index search refuses. A missing index passes: there is
+    /// nothing to disagree with.
+    pub fn check_schema(&mut self, rebuild_hint: &str) -> Result<()> {
+        let meta = self.meta()?;
+        if meta.is_empty() {
+            return Ok(());
+        }
+        schema_matches(&meta, rebuild_hint)
     }
 
     /// Queries are only a superset filter if wildcard expansion is not capped and a timeout fails instead of returning
@@ -473,12 +636,10 @@ impl Index {
         Ok(())
     }
 
-    fn search_cmd(&mut self, query: &str, offset: usize, count: usize) -> Result<(usize, Vec<String>)> {
-        let idx = self.k("idx");
-        let card_prefix = self.k("card:");
-        let reply: Vec<Value> = redis::cmd("FT.SEARCH").arg(idx).arg(query).arg("NOCONTENT").arg("LIMIT").arg(offset).arg(count).arg("DIALECT").arg(2).query(&mut self.con).map_err(|e| {
+    fn search_cmd(&mut self, b: &Build, query: &str, offset: usize, count: usize) -> Result<(usize, Vec<String>)> {
+        let reply: Vec<Value> = redis::cmd("FT.SEARCH").arg(&b.index).arg(query).arg("NOCONTENT").arg("LIMIT").arg(offset).arg(count).arg("DIALECT").arg(2).query(&mut self.con).map_err(|e| {
             if e.to_string().to_lowercase().contains("index not found") {
-                Error::msg("redis: the card index does not exist; run `ks index rebuild --data <dir>` first (it reads <dir>/vocab/terms.yaml|yml|json, or pass --vocab <file>)")
+                missing_index()
             } else {
                 rerr(e)
             }
@@ -487,14 +648,14 @@ impl Index {
             Some(Value::Int(n)) => *n as usize,
             _ => return Err(Error::msg("redis: unexpected FT.SEARCH reply")),
         };
-        let ids = reply[1..].iter().filter_map(as_string).map(|k| k.strip_prefix(&card_prefix).unwrap_or(&k).to_string()).collect();
+        let ids = reply[1..].iter().filter_map(as_string).map(|k| k.strip_prefix(&b.docs).unwrap_or(&k).to_string()).collect();
         Ok((total, ids))
     }
 
-    fn candidate_ids(&mut self, query: &str) -> Result<Vec<String>> {
+    fn candidate_ids(&mut self, b: &Build, query: &str) -> Result<Vec<String>> {
         let mut ids: Vec<String> = vec![];
         loop {
-            let (total, page) = self.search_cmd(query, ids.len(), PAGE)?;
+            let (total, page) = self.search_cmd(b, query, ids.len(), PAGE)?;
             let done = page.is_empty();
             ids.extend(page);
             if done || ids.len() >= total {
@@ -503,16 +664,16 @@ impl Index {
         }
     }
 
-    fn count(&mut self, query: &str) -> Result<usize> {
-        Ok(self.search_cmd(query, 0, 0)?.0)
+    fn count(&mut self, b: &Build, query: &str) -> Result<usize> {
+        Ok(self.search_cmd(b, query, 0, 0)?.0)
     }
 
-    fn fetch_cards(&mut self, ids: &[String]) -> Result<Vec<Card>> {
+    fn fetch_cards(&mut self, b: &Build, ids: &[String]) -> Result<Vec<Card>> {
         let mut out = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(BATCH) {
             let mut cmd = redis::cmd("JSON.MGET");
             for id in chunk {
-                cmd.arg(self.k(&format!("card:{id}")));
+                cmd.arg(format!("{}{id}", b.docs));
             }
             cmd.arg("$.card");
             let replies: Vec<Option<String>> = self.q(&cmd)?;
@@ -528,25 +689,34 @@ impl Index {
         Ok(out)
     }
 
-    /// `search`, kept only if `meta` is still the one `check_fresh` accepted. A rebuild deletes `meta` before it touches
-    /// the index and writes a new `build_id` when it ends, so a changed or missing `meta` means the search may have read a
-    /// half-built index: the results are dropped and the search fails.
+    /// `search` on the build `check_fresh` accepted, kept only if `meta` is still the one it accepted. A rebuild switches
+    /// `meta` to a new build (new `build_id`) and then drops the old build, so a changed or missing `meta` means the
+    /// search may have read a build that was being dropped under it: the results (or the error that caused) are dropped
+    /// and the search fails with "search again".
     pub fn search_checked(&mut self, checked: &Checked, vocab: &Vocab, queries: &[Query], limit: usize) -> Result<Vec<Ranking>> {
-        let out = self.search(vocab, queries, limit)?;
+        let b = Build::of_meta(&checked.0).ok_or_else(missing_index)?;
+        let out = self.search_in(&b, vocab, queries, limit);
         if self.meta()? != checked.0 {
             return Err(Error::msg("redis: the card index was rebuilt while this search ran, so its results were dropped; search again"));
         }
-        Ok(out)
+        out
     }
 
-    /// Same results as `collect::collect_ranked` over the cards that were indexed (see the module docs).
+    /// Same results as `collect::collect_ranked` over the cards that were indexed (see the module docs), from the build
+    /// `meta` names now. Unchecked: `ks` uses `check_fresh` and `search_checked`.
     pub fn search(&mut self, vocab: &Vocab, queries: &[Query], limit: usize) -> Result<Vec<Ranking>> {
+        let meta = self.meta()?;
+        let b = Build::of_meta(&meta).ok_or_else(missing_index)?;
+        self.search_in(&b, vocab, queries, limit)
+    }
+
+    fn search_in(&mut self, b: &Build, vocab: &Vocab, queries: &[Query], limit: usize) -> Result<Vec<Ranking>> {
         self.ensure_search_config()?;
         let terms: Vec<QueryTerms> = queries.iter().map(|q| query_terms(q, vocab)).collect();
         let mut ids_per_query: Vec<Vec<String>> = vec![];
         for t in &terms {
             ids_per_query.push(match candidate_query(t) {
-                Some(q) => self.candidate_ids(&q)?,
+                Some(q) => self.candidate_ids(b, &q)?,
                 None => vec![],
             });
         }
@@ -557,18 +727,18 @@ impl Index {
                 union.push(id.clone());
             }
         }
-        let cards = self.fetch_cards(&union)?;
+        let cards = self.fetch_cards(b, &union)?;
         let entries: Vec<Entry> = cards.iter().map(|c| Entry::new(c, vocab)).collect();
         let by_id: HashMap<&str, usize> = cards.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
 
         let mut df: HashMap<String, usize> = HashMap::new();
         for t in terms.iter().flat_map(|t| &t.canon) {
             if !df.contains_key(t) {
-                let n = self.count(&format!("@eligible:{{1}} @terms:{{{}}}", escape_tag(t)))?;
+                let n = self.count(b, &format!("@eligible:{{1}} @terms:{{{}}}", escape_tag(t)))?;
                 df.insert(t.clone(), n);
             }
         }
-        let l1_cards = self.count("@eligible:{1}")?;
+        let l1_cards = self.count(b, "@eligible:{1}")?;
         Ok(queries
             .iter()
             .zip(&terms)
@@ -657,7 +827,11 @@ impl Index {
 
     /// Delete the index and every key under this prefix, including the application stream. For tests and manual cleanup.
     pub fn purge(&mut self) -> Result<()> {
-        self.drop_index()?;
+        let (set, legacy) = (self.k("builds"), self.k("idx"));
+        let builds: Vec<String> = self.q(redis::cmd("SMEMBERS").arg(&set))?;
+        for name in builds.iter().chain([&legacy]) {
+            self.drop_index(name)?;
+        }
         let pat = format!("{}*", glob_escape(&self.prefix));
         self.unlink_matching(&pat)
     }
@@ -665,7 +839,7 @@ impl Index {
 
 #[cfg(test)]
 mod tests {
-    //! Needs the private meta write, so it lives here. Runs only when KS_TEST_REDIS_URL is set; its key prefix is purged
+    //! Needs the private meta write and build steps, so it lives here. Runs only when KS_TEST_REDIS_URL is set; its key prefix is purged
     //! afterwards.
     use super::*;
 
@@ -707,12 +881,90 @@ mod tests {
         idx.write_meta("mine", &new).unwrap();
         assert_eq!(meta_of(&mut idx), vec![("build_id".to_string(), "b".to_string()), ("card_count".to_string(), "3".to_string())]);
 
-        // a whole rebuild whose lock is gone by the time it writes meta leaves no meta behind
+        // a whole rebuild whose lock is gone by the time it switches leaves the meta as it was, and no trace of its build
         redis::cmd("SET").arg(&lock).arg("theirs").query::<()>(&mut con).unwrap();
         let card = Card::new("path:x");
         let vocab = Vocab::from_json(r#"{"version":1,"terms":[]}"#, "t").unwrap();
         let e = idx.rebuild_locked("mine", &[card], &vocab, None, None).unwrap_err().to_string();
         assert!(e.contains("lock expired"), "{e}");
-        assert!(idx.meta().unwrap().is_empty(), "meta written by a rebuild that lost its lock");
+        assert_eq!(meta_of(&mut idx), vec![("build_id".to_string(), "b".to_string()), ("card_count".to_string(), "3".to_string())], "meta switched by a rebuild that lost its lock");
+        assert_eq!(keys(&mut con, &format!("{prefix}doc:*")), 0, "documents of the abandoned build");
+        assert_eq!(keys(&mut con, &format!("{prefix}meta-next")), 0);
+        let builds: Vec<String> = redis::cmd("SMEMBERS").arg(format!("{prefix}builds")).query(&mut con).unwrap();
+        assert!(builds.is_empty(), "{builds:?}");
+    }
+
+    fn keys(con: &mut redis::Connection, pattern: &str) -> usize {
+        redis::cmd("KEYS").arg(pattern).query::<Vec<String>>(con).unwrap().len()
+    }
+
+    fn titled(key: &str, title: &str) -> Card {
+        let mut c = Card::new(key);
+        c.title = Some(title.into());
+        c
+    }
+
+    fn titles(idx: &mut Index, vocab: &Vocab) -> Vec<String> {
+        let q = Query { qid: "q".into(), query: "x".into(), terms: Some(vec!["notes".into()]) };
+        idx.search(vocab, &[q], 40).unwrap().remove(0).found.into_iter().map(|f| f.card.title.unwrap_or_default()).collect()
+    }
+
+    #[test]
+    fn a_build_that_fails_verification_is_removed_and_the_serving_build_stays() {
+        let Some(url) = crate::testkit::test_redis_url() else { return };
+        let prefix = format!("kstest-unit-verify-{}:", std::process::id());
+        let _purge = Purge(url.clone(), prefix.clone());
+        let mut idx = Index::connect(&url, &prefix).unwrap();
+        let mut con = redis::Client::open(url.as_str()).unwrap().get_connection().unwrap();
+        let vocab = Vocab::from_json(r#"{"version":1,"terms":[]}"#, "t").unwrap();
+        let card = titled("path:a", "Old notes");
+        idx.rebuild(std::slice::from_ref(&card), &vocab, None).unwrap();
+        let meta = idx.meta().unwrap();
+
+        // a document the Query Engine refuses to index (a TEXT field holding a number): written, but not searchable
+        let good = doc(&card, &vocab);
+        let mut bad = good.clone();
+        bad["title"] = json!(5);
+        let docs = vec![("aaaaaaaaaaaaaaaa".to_string(), good), ("bbbbbbbbbbbbbbbb".to_string(), bad)];
+        let token = idx.lock_rebuild().unwrap();
+        let e = idx.build_and_switch(&token, &docs, 2, vec![("schema_version", SCHEMA_VERSION.to_string())]).unwrap_err().to_string();
+        assert!(idx.unlock_rebuild(&token).unwrap());
+        assert!(e.contains("verification failed") && e.contains("holds 1 cards") && e.contains("keeps serving"), "{e}");
+        assert_eq!(idx.meta().unwrap(), meta, "the switch happened anyway");
+        assert_eq!(titles(&mut idx, &vocab), ["Old notes"]);
+        assert_eq!(keys(&mut con, &format!("{prefix}doc:*")), 1, "documents of the failed build were left behind");
+        let builds: Vec<String> = redis::cmd("SMEMBERS").arg(format!("{prefix}builds")).query(&mut con).unwrap();
+        assert_eq!(builds, vec![meta["index"].clone()]);
+    }
+
+    #[test]
+    fn the_serving_build_answers_every_search_until_the_switch() {
+        let Some(url) = crate::testkit::test_redis_url() else { return };
+        let prefix = format!("kstest-unit-switch-{}:", std::process::id());
+        let _purge = Purge(url.clone(), prefix.clone());
+        let mut idx = Index::connect(&url, &prefix).unwrap();
+        let mut con = redis::Client::open(url.as_str()).unwrap().get_connection().unwrap();
+        let vocab = Vocab::from_json(r#"{"version":1,"terms":[]}"#, "t").unwrap();
+        idx.rebuild(&[titled("path:a", "Old notes")], &vocab, None).unwrap();
+        let old = Build::of_meta(&idx.meta().unwrap()).unwrap();
+
+        // the steps of a rebuild, one at a time, with a search after each
+        let token = idx.lock_rebuild().unwrap();
+        let new = Build::new(&prefix).unwrap();
+        let card = titled("path:a", "New notes");
+        idx.write_build(&new, &[(card.id.clone(), doc(&card, &vocab))]).unwrap();
+        assert_eq!(titles(&mut idx, &vocab), ["Old notes"], "written, not switched");
+        idx.verify_build(&new, 1, 1).unwrap();
+        assert_eq!(titles(&mut idx, &vocab), ["Old notes"], "verified, not switched");
+        let fields = [("schema_version", SCHEMA_VERSION.to_string()), ("index", new.index.clone()), ("doc_prefix", new.docs.clone())];
+        idx.write_meta(&token, &fields).unwrap();
+        assert_eq!(titles(&mut idx, &vocab), ["New notes"], "switched");
+        // the old build still exists until the sweep, so a search that started before the switch could finish on it
+        assert!(redis::cmd("FT.INFO").arg(&old.index).query::<Value>(&mut con).is_ok());
+        idx.sweep(&token, &new).unwrap();
+        assert!(redis::cmd("FT.INFO").arg(&old.index).query::<Value>(&mut con).is_err());
+        assert_eq!(keys(&mut con, &format!("{}*", old.docs)), 0);
+        assert_eq!(titles(&mut idx, &vocab), ["New notes"]);
+        assert!(idx.unlock_rebuild(&token).unwrap());
     }
 }

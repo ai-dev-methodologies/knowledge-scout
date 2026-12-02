@@ -682,7 +682,7 @@ fn nonloopback_without_keys_refuses() {
 #[test]
 fn reader_pool_with_private_card_refuses() {
     let f = Fixture::new("privpool");
-    let p = card("p", "Private notes", &["redis"], "첫째 줄 요약입니다 열 자 이상.", Scope::Private);
+    let p = card("p", "Private notes", &["redis", "ttl", "kafka"], "첫째 줄 요약입니다 열 자 이상.", Scope::Private);
     f.add(&p);
     for args in [&["--backend", "file"][..], &["--backend", "file", "--min-role", "reader"], &["--backend", "file", "--no-auth"]] {
         let e = refused(&f.root, args, &[]);
@@ -693,6 +693,22 @@ fn reader_pool_with_private_card_refuses() {
     let (_, admin) = r.issue("admin", &f.root);
     let s = serve(&f.root, &["--backend", "file", "--min-role", "admin"], &r.env());
     assert_eq!(call(&s, Some(&admin), "ks_get", json!({"id": p.id})).unwrap(), p.render());
+}
+
+#[test]
+fn reader_pool_check_skips_a_file_that_is_not_a_card_but_still_counts_an_excluded_card() {
+    let f = Fixture::new("badfile");
+    // a half-written file is never served, so it does not stop a reader-facing server from starting
+    fs::write(f.root.join("cards/topic-a/half-written.md"), "---\nid: 0123").unwrap();
+    let s = serve(&f.root, &["--no-auth", "--backend", "file"], &[]);
+    let (names, _) = tool_names(&s, None);
+    assert_eq!(names, ["ks_get", "ks_search"]);
+    drop(s);
+    // a non-public card that the validation gate excludes (one tech keyword) still refuses: one fix away from being served
+    let p = card("p", "Private notes", &["redis"], "첫째 줄 요약입니다 열 자 이상.", Scope::Private);
+    f.add(&p);
+    let e = refused(&f.root, &["--no-auth", "--backend", "file"], &[]);
+    assert!(e.contains("public") && e.contains(&p.id), "{e}");
 }
 
 #[test]

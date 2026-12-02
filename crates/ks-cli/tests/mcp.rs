@@ -55,10 +55,11 @@ impl Drop for Fixture {
 
 fn vocab_file(f: &Fixture) -> PathBuf { f.root.join("vocab/terms.json") }
 
-/// What `ks index rebuild --data <root>` does: fingerprint the files, read them, build the index and store the fingerprints.
+/// What `ks index rebuild --data <root>` does: fingerprint the files, read the cards that pass validation, build the index
+/// and store the fingerprints.
 fn rebuild_like_the_cli(idx: &mut Index, f: &Fixture) {
     let fp = ks_core::index::Fingerprints::of_files(&vocab_file(f), &f.root.join("cards")).unwrap();
-    let (cards, vocab) = (ks_core::collect::load_cards(&f.root.join("cards")).unwrap(), ks_core::vocab::Vocab::load(&vocab_file(f)).unwrap());
+    let (cards, vocab) = (ks_core::pool::load_pool(&f.root.join("cards")).unwrap().cards, ks_core::vocab::Vocab::load(&vocab_file(f)).unwrap());
     idx.rebuild_with(&cards, &vocab, None, &fp).unwrap();
 }
 
@@ -278,8 +279,9 @@ async fn redis_backend_refuses_every_search_while_the_index_is_stale() {
     assert_eq!(json_of(&search().await)["scope"], json!({"l1_cards": 3}));
 
     // cards added, then removed again
-    let extra = f.root.join("cards/topic-a/added.md");
-    fs::write(&extra, Card::new("https://m.com/d").render()).unwrap();
+    let added = card("d", "Added notes", &["redis", "ttl", "kafka"]);
+    let extra = f.root.join(format!("cards/topic-a/{}.md", added.id));
+    fs::write(&extra, added.render()).unwrap();
     let e = refused(search().await, "card added");
     assert!(e.contains("card files") && !e.contains("vocab file"), "{e}");
     rebuild_like_the_cli(&mut idx, &f);
@@ -305,8 +307,85 @@ async fn redis_backend_refuses_every_search_while_the_index_is_stale() {
     assert_eq!(json_of(&search().await)["scope"], json!({"l1_cards": 3}));
 
     // tools that do not search keep working while the index is stale
-    fs::write(&extra, Card::new("https://m.com/d").render()).unwrap();
+    fs::write(&extra, added.render()).unwrap();
     assert_ne!(call(&c, "ks_get", json!({"id": f.cards[1].id})).await.is_error, Some(true));
     c.cancel().await.unwrap();
     idx.purge().unwrap();
+}
+
+/// `ks index rebuild --data <root>`: the binary itself, against the test Redis and prefix in `env`.
+fn rebuild_with_the_binary(f: &Fixture, env: &[(&str, &str)]) {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_ks"));
+    c.arg("index").arg("rebuild").arg("--data").arg(&f.root);
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] { c.env_remove(k); }
+    for (k, v) in env { c.env(k, v); }
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_and_get_serve_the_same_copy_of_a_duplicate_id() {
+    let Some(url) = ks_core::testkit::test_redis_url() else { return };
+    let prefix = format!("kstest-mcp-dup-{}:", std::process::id());
+    let _purge = Purge(url.clone(), prefix.clone());
+    let f = Fixture::new("dup");
+    let env = [("KS_REDIS_URL", url.as_str()), ("KS_KEY_PREFIX", prefix.as_str())];
+    let a = f.cards[0].clone();
+    // the same source filed again under a topic that sorts later, with another title
+    let mut copy = a.clone();
+    copy.topic = Some("topic-z".into());
+    copy.title = Some("Copy in topic-z".into());
+    fs::create_dir_all(f.root.join("cards/topic-z")).unwrap();
+    fs::write(f.root.join(format!("cards/topic-z/{}.md", a.id)), copy.render()).unwrap();
+    rebuild_with_the_binary(&f, &env);
+    let c = connect(&f.root, &[], &env).await;
+    let served = |v: Value| -> Vec<String> {
+        v["candidates"].as_array().unwrap().iter().filter(|x| x["id"] == json!(a.id)).map(|x| x["title"].as_str().unwrap().to_string()).collect()
+    };
+    let search = || call(&c, "ks_search", json!({"terms": ["redis", "ttl"], "query": "x"}));
+    let get = || call(&c, "ks_get", json!({"id": a.id}));
+
+    // the first copy in path order (topic-a) is the one served, by search and by get
+    assert_eq!(served(json_of(&search().await)), ["Session store notes"]);
+    let md = text(&get().await);
+    assert!(md.contains("Session store notes") && !md.contains("Copy in topic-z"), "{md}");
+
+    // the first copy breaks a rule: it is excluded, so both serve the other one
+    let first = f.root.join(format!("cards/topic-a/{}.md", a.id));
+    fs::write(&first, fs::read_to_string(&first).unwrap().replace("한계 설명 한 줄입니다 열 자 이상.", "짧음")).unwrap();
+    rebuild_with_the_binary(&f, &env);
+    assert_eq!(served(json_of(&search().await)), ["Copy in topic-z"]);
+    let md = text(&get().await);
+    assert!(md.contains("Copy in topic-z"), "{md}");
+    c.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_and_get_refuse_an_index_built_with_another_schema_version() {
+    let Some(url) = ks_core::testkit::test_redis_url() else { return };
+    let prefix = format!("kstest-mcp-schema-{}:", std::process::id());
+    let _purge = Purge(url.clone(), prefix.clone());
+    let f = Fixture::new("schema");
+    let mut idx = Index::connect(&url, &prefix).unwrap();
+    rebuild_like_the_cli(&mut idx, &f);
+    let env = [("KS_REDIS_URL", url.as_str()), ("KS_KEY_PREFIX", prefix.as_str())];
+    let c = connect(&f.root, &[], &env).await;
+    let search = || call(&c, "ks_search", json!({"terms": ["ttl"], "query": "x"}));
+    let get = || call(&c, "ks_get", json!({"id": f.cards[0].id}));
+    assert_eq!(json_of(&search().await)["scope"], json!({"l1_cards": 3}));
+    assert_ne!(get().await.is_error, Some(true));
+
+    // an index another `ks` version built (its layout is not the one this binary reads)
+    let mut raw = redis::Client::open(url.as_str()).unwrap().get_connection().unwrap();
+    redis::cmd("HSET").arg(format!("{prefix}meta")).arg("schema_version").arg("1").query::<()>(&mut raw).unwrap();
+    let hint = format!("ks index rebuild --data {} --vocab {}", f.root.display(), vocab_file(&f).display());
+    for (what, r) in [("search", search().await), ("get", get().await)] {
+        assert_eq!(r.is_error, Some(true), "{what}: {}", text(&r));
+        let e = text(&r);
+        assert!(e.contains("schema") && e.contains(&hint), "{what}: {e}");
+    }
+    rebuild_like_the_cli(&mut idx, &f);
+    assert_eq!(json_of(&search().await)["scope"], json!({"l1_cards": 3}));
+    assert_ne!(get().await.is_error, Some(true));
+    c.cancel().await.unwrap();
 }

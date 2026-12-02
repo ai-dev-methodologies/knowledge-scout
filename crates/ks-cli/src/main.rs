@@ -7,12 +7,14 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ks_core::auth::{KeyStore, Role};
 use ks_core::card::{card_id, card_key_of, parse_kit_line, Card, Scope};
-use ks_core::collect::{collect, load_cards, md_paths, parse_queries};
+use ks_core::collect::{collect, md_paths, parse_queries};
 use ks_core::index::{cards_fingerprint, Application, Fingerprints, Index};
 use ks_core::normalize::js_trim;
+use ks_core::pool::{load_pool, ExcludedKind, Pool};
 use ks_core::validate::validate_card;
 use ks_core::vocab::Vocab;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -76,7 +78,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum IndexCmd {
-    /// Drop and recreate the Redis index from every card under <data>/cards
+    /// Build a new Redis index from the cards under <data>/cards that pass validation, verify it and switch to it (the current index serves until then)
     Rebuild(RebuildArgs),
 }
 
@@ -149,6 +151,9 @@ struct RebuildArgs {
     /// Vocabulary file the card terms are classified with (use the one `search` and `mcp serve` use); default <data>/vocab/terms.yaml|yml|json
     #[arg(long)]
     vocab: Option<PathBuf>,
+    /// Refuse to rebuild (exit 1, nothing written to Redis) when any card file is excluded; by default excluded files are reported and skipped
+    #[arg(long)]
+    strict: bool,
 }
 
 #[derive(Args)]
@@ -229,7 +234,7 @@ struct DumpArgs {
 
 #[derive(Subcommand)]
 enum CardCmd {
-    /// Convert kit topic .jsonl files (L1 cards only) into <out>/<topic>/<id>.md
+    /// Convert kit topic .jsonl files (L1 cards only) into <out>/<topic>/<id>.md; cards that break a validation rule are reported and not written
     Import(ImportArgs),
     /// Validate every card under <data>/cards
     Validate(ValidateArgs),
@@ -256,6 +261,9 @@ struct ImportArgs {
     out: PathBuf,
     #[arg(long, value_enum, default_value = "private")]
     scope: ScopeArg,
+    /// Exit 1 when any card is excluded by the validation gate; by default excluded cards are reported and skipped
+    #[arg(long)]
+    strict: bool,
 }
 
 #[derive(Args)]
@@ -342,8 +350,19 @@ fn import(a: ImportArgs) -> Result<ExitCode> {
     files.retain(|p| p.is_file() && p.extension().is_some_and(|x| x == "jsonl") && p.file_name().is_some_and(|n| n != "rejects.jsonl"));
     files.sort();
 
+    // the topic of every card id already under <out>, so a source filed again under another topic is not written twice
+    let mut topic_of: HashMap<String, String> = HashMap::new();
+    if a.out.is_dir() {
+        for p in md_paths(&a.out)? {
+            let rel: Vec<_> = p.strip_prefix(&a.out).unwrap_or(&p).iter().collect();
+            if let ([topic, _], Some(id)) = (rel.as_slice(), p.file_stem()) {
+                topic_of.entry(id.to_string_lossy().into_owned()).or_insert_with(|| topic.to_string_lossy().into_owned());
+            }
+        }
+    }
+
     let (mut imported, mut skipped_non_l1) = (0usize, 0usize);
-    let mut errors: Vec<Value> = vec![];
+    let (mut errors, mut invalid): (Vec<Value>, Vec<Value>) = (vec![], vec![]);
     for f in files {
         let src = fs::read_to_string(&f).with_context(|| format!("{}: cannot read", f.display()))?;
         for (i, line) in src.lines().enumerate() {
@@ -356,21 +375,43 @@ fn import(a: ImportArgs) -> Result<ExitCode> {
                 continue;
             }
             let key = v.get("card_key").and_then(Value::as_str).unwrap_or("").to_string();
-            let outcome = Card::from_kit(&v, &vocab, scope).map_err(|e| e.to_string()).and_then(|card| {
-                let topic = card.topic.clone().unwrap_or_default();
-                if !safe_topic(&topic) {
-                    return Err(format!("{key}: unsafe or missing topic {topic:?}"));
+            let card = match Card::from_kit(&v, &vocab, scope) {
+                Ok(c) => c,
+                Err(e) => {
+                    errors.push(json!({"file": f.display().to_string(), "line": i + 1, "error": e.to_string()}));
+                    continue;
                 }
-                write_card(&a.out.join(&topic), &card).map_err(|e| format!("{key}: {e:#}"))
-            });
-            match outcome {
-                Ok(()) => imported += 1,
+            };
+            let topic = card.topic.clone().unwrap_or_default();
+            if !safe_topic(&topic) {
+                errors.push(json!({"file": f.display().to_string(), "line": i + 1, "error": format!("{key}: unsafe or missing topic {topic:?}")}));
+                continue;
+            }
+            // the validation gate: the `ks card validate` rules, and one topic per card id
+            let mut rules = validate_card(&card);
+            if let Some(other) = topic_of.get(&card.id).filter(|t| **t != topic) {
+                rules.push(format!("id: {} is already the id of a card in topic {other}; the same source is not filed under two topics", card.id));
+            }
+            if !rules.is_empty() {
+                invalid.push(json!({"file": f.display().to_string(), "line": i + 1, "card_key": key, "errors": rules}));
+                continue;
+            }
+            match write_card(&a.out.join(&topic), &card).map_err(|e| format!("{key}: {e:#}")) {
+                Ok(()) => {
+                    topic_of.entry(card.id.clone()).or_insert(topic);
+                    imported += 1;
+                }
                 Err(e) => errors.push(json!({"file": f.display().to_string(), "line": i + 1, "error": e})),
             }
         }
     }
-    let failed = !errors.is_empty();
-    print_json(&json!({"imported": imported, "skipped_non_l1": skipped_non_l1, "errors": errors}));
+    if !invalid.is_empty() {
+        let n = invalid.len();
+        let what = if a.strict { "failing because of --strict" } else { "pass --strict to fail instead" };
+        eprintln!("ks card import: warning: {n} card{} excluded, listed under \"invalid\" (nothing was written for them); {what}", if n == 1 { "" } else { "s" });
+    }
+    let failed = !errors.is_empty() || (a.strict && !invalid.is_empty());
+    print_json(&json!({"imported": imported, "skipped_non_l1": skipped_non_l1, "invalid": invalid, "errors": errors}));
     Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }
 
@@ -385,45 +426,32 @@ fn write_card(dir: &Path, card: &Card) -> Result<()> {
     fs::write(&path, md).with_context(|| format!("{}: cannot write", path.display()))
 }
 
-fn validate(a: ValidateArgs) -> Result<ExitCode> {
-    let dir = a.data.join("cards");
-    let paths = md_paths(&dir)?;
-    let mut errors: Vec<Value> = vec![];
-    for p in &paths {
-        let errs = match fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| Card::parse(&s).map_err(|e| e.to_string())) {
-            Ok(card) => {
-                let mut errs = validate_card(&card);
-                errs.extend(location_errors(&dir, p, &card));
-                errs
-            }
-            Err(e) => vec![e],
-        };
-        if !errs.is_empty() {
-            errors.push(json!({"path": p.display().to_string(), "errors": errs}));
-        }
-    }
-    let invalid = errors.len();
-    print_json(&json!({"cards": paths.len(), "valid": paths.len() - invalid, "invalid": invalid, "errors": errors}));
-    Ok(if invalid > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
+/// The excluded files of a pool as JSON: `{"path", "kind", "errors"}` each.
+fn excluded_json(pool: &Pool) -> Vec<Value> {
+    pool.excluded.iter().map(|e| json!({"path": e.path.display().to_string(), "kind": e.kind, "errors": e.errors})).collect()
 }
 
-/// A card lives at exactly `<cards>/<topic>/<id>.md`, where `import` writes it. (`ks_get` finds a card by its file
-/// name anywhere below `<cards>`, recursively, so the file name must be the id.)
-fn location_errors(cards: &Path, path: &Path, card: &Card) -> Vec<String> {
-    let mut errs = vec![];
-    let want = format!("{}.md", card.id);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if name != want {
-        errs.push(format!("path: the file is named {name} but the card id is {} (expected {want})", card.id));
-    }
-    let rel: Vec<String> = path.strip_prefix(cards).unwrap_or(path).iter().map(|c| c.to_string_lossy().into_owned()).collect();
-    let at = rel.join("/");
-    match card.topic.as_deref() {
-        Some(t) if rel.len() == 2 && rel[0] == t => {}
-        Some(t) => errs.push(format!("path: the card is at {at} under the cards directory but its topic is {t} (expected {t}/{want})")),
-        None => errs.push(format!("path: the card has no topic, so it belongs in no topic directory (it is at {at})")),
-    }
-    errs
+/// One stderr line: how many card files were excluded, by kind.
+fn excluded_summary(pool: &Pool) -> String {
+    let kinds = [ExcludedKind::Unreadable, ExcludedKind::Unparsable, ExcludedKind::Invalid, ExcludedKind::Duplicate];
+    let by_kind: Vec<String> = kinds
+        .iter()
+        .map(|k| (k, pool.excluded.iter().filter(|e| e.kind == *k).count()))
+        .filter(|(_, n)| *n > 0)
+        .map(|(k, n)| format!("{n} {}", serde_json::to_value(k).expect("kind serializes").as_str().unwrap_or_default()))
+        .collect();
+    let n = pool.excluded.len();
+    format!("{n} card {} excluded ({})", if n == 1 { "file" } else { "files" }, by_kind.join(", "))
+}
+
+/// Every card file under `<data>/cards` through `pool::load_pool`, the rules `ks index rebuild` and `ks_get` apply: the
+/// L1 rules, the id, the location `<topic>/<id>.md`, and one file per card id.
+fn validate(a: ValidateArgs) -> Result<ExitCode> {
+    let pool = load_pool(&a.data.join("cards"))?;
+    let errors = excluded_json(&pool);
+    let invalid = errors.len();
+    print_json(&json!({"cards": pool.files(), "valid": pool.cards.len(), "invalid": invalid, "errors": errors}));
+    Ok(if invalid > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }
 
 /// The card_key `ks card import` gives a source (the kit's rule: the normalized URL, else `path:<source>`) and its id.
@@ -447,7 +475,7 @@ fn search(a: SearchArgs) -> Result<ExitCode> {
     let doc: Value = serde_json::from_str(&raw).with_context(|| format!("{}: cannot read queries JSON", a.queries.display()))?;
     let queries = parse_queries(&doc)?;
     let result = match a.backend {
-        Backend::File => collect(&load_cards(&a.data.join("cards"))?, &vocab, &queries, a.limit as usize),
+        Backend::File => collect(&load_pool(&a.data.join("cards"))?.cards, &vocab, &queries, a.limit as usize),
         Backend::Redis => {
             let mut idx = Index::from_env()?;
             // fail closed: never search an index built from other vocabulary or card files than the ones in use now
@@ -472,14 +500,32 @@ pub(crate) fn rebuild_hint(data: &Path, vocab: &Path) -> String {
     format!("ks index rebuild --data {} --vocab {}", data.display(), vocab.display())
 }
 
+/// Validate every card file (`pool::load_pool`) before anything reaches Redis, then build the valid ones into a new
+/// index and switch to it (`Index::rebuild_with`). Excluded files are listed under `excluded` and summed up on stderr;
+/// they never stop the rebuild unless `--strict` is given, which refuses it and leaves the serving index alone.
 fn rebuild(a: RebuildArgs) -> Result<ExitCode> {
     let (vocab, vocab_fp) = Vocab::load_with_fingerprint(&mcp::vocab_path(&a.data, a.vocab)?)?;
-    // fingerprint the cards before reading them: a card that changes meanwhile then makes the index read as stale
+    // fingerprint the cards before reading them: a card that changes meanwhile then makes the index read as stale.
+    // Excluded files count too, so the index is current for the directory as it is, bad files included.
     let cards_dir = a.data.join("cards");
     let fp = Fingerprints { vocab_fp, cards_fp: cards_fingerprint(&cards_dir)? };
-    let cards = load_cards(&cards_dir)?;
-    let report = Index::from_env()?.rebuild_with(&cards, &vocab, Some(&a.data), &fp)?;
-    print_json(&serde_json::to_value(report)?);
+    let pool = load_pool(&cards_dir)?;
+    if !pool.excluded.is_empty() {
+        let what = if a.strict { "failing because of --strict" } else { "they are not indexed; pass --strict to fail instead" };
+        eprintln!("ks index rebuild: warning: {}, listed under \"excluded\"; {what}", excluded_summary(&pool));
+        if a.strict {
+            print_json(&json!({"cards": pool.cards.len(), "excluded": excluded_json(&pool)}));
+            eprintln!("ks index rebuild: nothing was written to Redis; the index that serves now keeps serving");
+            return Ok(ExitCode::from(1));
+        }
+    }
+    let report = Index::from_env()?.rebuild_with(&pool.cards, &vocab, Some(&a.data), &fp)?;
+    if let Some(e) = &report.cleanup_error {
+        eprintln!("ks index rebuild: warning: {e}");
+    }
+    let mut v = serde_json::to_value(report)?;
+    v["excluded"] = json!(excluded_json(&pool));
+    print_json(&v);
     Ok(ExitCode::SUCCESS)
 }
 
