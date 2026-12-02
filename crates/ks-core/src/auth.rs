@@ -6,8 +6,8 @@
 //!   `revoked_at`;
 //! - `<prefix>auth:id:<id>`: the sha256 hex, so `ks key revoke <id>` finds the key.
 //!
-//! An index rebuild deletes only `meta` and `card:*`, so keys survive it. Advanced features (OAuth, rate limits, an
-//! audit log, TLS) are out of scope.
+//! An index rebuild replaces only `meta` and the `idx:*` and `doc:*` builds (and removes the schema 1 `idx` and
+//! `card:*`), so keys survive it. Advanced features (OAuth, rate limits, an audit log, TLS) are out of scope.
 use crate::index::{env_url_and_prefix, glob_escape, rerr};
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};

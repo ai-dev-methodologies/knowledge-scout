@@ -79,7 +79,7 @@ demo search is a separate process; in a long-running `ks fusion batch` the break
   `schema: ks-fusion-index`), and every key there must have a shape the build writes itself: `<prefix>m`, `<prefix>t`,
   `<prefix>c:<n>`.
   - It refuses, deleting nothing, and names the keys, when any other key is under the prefix. That includes the keys of
-    plain `ks` (`<prefix>meta`, `<prefix>apply`, `<prefix>rebuild-lock`, `<prefix>card:*`, `<prefix>auth:*`) and also any
+    plain `ks` (`<prefix>meta`, `<prefix>apply`, `<prefix>rebuild-lock`, `<prefix>builds`, `<prefix>doc:*`, `<prefix>card:*`, `<prefix>auth:*`) and also any
     unknown key, even next to a fusion meta.
   - It also refuses an index without fusion meta.
   - The check runs inside the purge itself, and the purge deletes only keys of those three shapes.
