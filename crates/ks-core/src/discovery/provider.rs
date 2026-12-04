@@ -165,17 +165,35 @@ pub fn parse_output(stdout: &str, exit: Option<i32>) -> PollResult {
     PollResult { items, end, stop: stop.map(|s| (s, detail)) }
 }
 
-/// An external provider: `argv` run with the request on stdin, killed (with its process group) after `timeout`. It
-/// inherits the environment except variables naming Redis.
+/// The stderr a poll keeps: its last 64 KiB (a failed poll reports the last line).
+const STDERR_TAIL: usize = 64 << 10;
+
+/// An external provider: `argv` run with the request on stdin. It inherits the environment except variables naming
+/// Redis.
+///
+/// `timeout` bounds the whole poll, reading the output included. The provider runs in its own process group. Once
+/// it has exited, whatever of that group is still running (a helper holding its stdout or stderr) is killed; at the
+/// timeout the whole group is, and output still open then is dropped. So a poll, and the directory lock it holds,
+/// never outlasts the timeout by more than killing and reaping the provider takes.
 pub struct ExecProvider {
     pub argv: Vec<String>,
     pub cwd: Option<std::path::PathBuf>,
     pub timeout: std::time::Duration,
 }
 
+/// How reading a provider's output ended.
+enum Ended {
+    /// The provider exited and stdout reached EOF.
+    Done,
+    /// The timeout passed first.
+    Timeout,
+    /// More than `MAX_STDOUT` bytes on stdout.
+    TooMuch,
+}
+
 impl Provider for ExecProvider {
     fn poll(&mut self, req: &PollRequest) -> PollResult {
-        use std::io::{Read, Write};
+        use std::io::Write;
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
         let Some((prog, args)) = self.argv.split_first() else { return failed("empty exec".into()) };
@@ -190,6 +208,7 @@ impl Provider for ExecProvider {
         if let Some(d) = &self.cwd {
             cmd.current_dir(d);
         }
+        let deadline = std::time::Instant::now() + self.timeout;
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => return failed(format!("cannot start {prog}: {e}")),
@@ -199,39 +218,23 @@ impl Provider for ExecProvider {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(format!("{}\n", serde_json::to_string(req).expect("request serializes")).as_bytes());
         }
-        let mut out = child.stdout.take().expect("piped");
-        let mut err = child.stderr.take().expect("piped");
-        let out_t = std::thread::spawn(move || {
-            let mut buf = vec![];
-            let _ = (&mut out).take(MAX_STDOUT + 1).read_to_end(&mut buf);
-            buf
-        });
-        let err_t = std::thread::spawn(move || {
-            let mut buf = vec![];
-            let _ = (&mut err).take(64 << 10).read_to_end(&mut buf);
-            buf
-        });
-        let deadline = std::time::Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break Some(s),
-                Ok(None) if std::time::Instant::now() >= deadline => break None,
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-                Err(e) => return failed(format!("waiting for {prog}: {e}")),
-            }
-        };
-        let Some(status) = status else {
-            // the whole group, so a grandchild cannot keep stdout open and hang the reader
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-            let _ = child.wait();
-            let _ = (out_t.join(), err_t.join());
-            return failed(format!("timeout after {} s", self.timeout.as_secs()));
-        };
-        let stdout = out_t.join().unwrap_or_default();
-        let stderr = err_t.join().unwrap_or_default();
-        if stdout.len() as u64 > MAX_STDOUT {
-            return failed(format!("protocol: more than {MAX_STDOUT} bytes on stdout"));
+        let (mut stdout, mut stderr) = (vec![], vec![]);
+        let out = child.stdout.take().expect("piped");
+        let err = child.stderr.take().expect("piped");
+        let ended = read_output(child.id() as i32, out, err, deadline, &mut stdout, &mut stderr);
+        // the pipes are closed by now. The provider is not reaped yet, so its process group id still names its group:
+        // kill what is left of the group, then reap the provider
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        if !matches!(ended, Ok(Ended::Done)) {
+            let _ = child.kill();
         }
+        let status = child.wait();
+        let status = match (ended, status) {
+            (Ok(Ended::Done), Ok(s)) => s,
+            (Ok(Ended::Timeout), _) => return failed(format!("timeout after {} s", self.timeout.as_secs())),
+            (Ok(Ended::TooMuch), _) => return failed(format!("protocol: more than {MAX_STDOUT} bytes on stdout")),
+            (Err(e), _) | (_, Err(e)) => return failed(format!("running {prog}: {e}")),
+        };
         let Ok(text) = String::from_utf8(stdout) else { return failed("protocol: stdout is not UTF-8".into()) };
         let mut r = parse_output(&text, status.code());
         if let Some((Stop::Failed, detail)) = &mut r.stop {
@@ -240,5 +243,94 @@ impl Provider for ExecProvider {
             }
         }
         r
+    }
+}
+
+/// Whether process `pid` (a child) has exited, without reaping it: until it is reaped its pid, and so its process
+/// group id, cannot name another process.
+fn exited(pid: i32) -> std::io::Result<bool> {
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+        if r == 0 {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let who = unsafe { info.si_pid() };
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let who = info.si_pid;
+            return Ok(who != 0);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// Read stdout (all of it) and stderr (its last `STDERR_TAIL` bytes) until the provider `pid` has exited and stdout
+/// is at EOF, or until `deadline`. Both pipes are drained the whole time, so a provider never blocks on a full pipe
+/// or writes into a closed one. When the provider exits, its process group is killed: a helper it left behind cannot
+/// keep the pipes open.
+fn read_output(pid: i32, out: std::process::ChildStdout, err: std::process::ChildStderr, deadline: std::time::Instant, stdout: &mut Vec<u8>, stderr: &mut Vec<u8>) -> std::io::Result<Ended> {
+    use std::io::Read;
+    use std::os::unix::io::AsRawFd;
+    let (out_fd, err_fd) = (out.as_raw_fd(), err.as_raw_fd());
+    let (mut out, mut err) = (Some(out), Some(err));
+    let mut gone = false;
+    let mut buf = vec![0u8; 64 << 10];
+    loop {
+        if !gone && exited(pid)? {
+            gone = true;
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+        if gone && out.is_none() && err.is_none() {
+            return Ok(Ended::Done);
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            // the output is complete once the provider exited and stdout reached EOF; a stderr still held open (by a
+            // process that left the group) does not change that
+            return Ok(if gone && out.is_none() { Ended::Done } else { Ended::Timeout });
+        }
+        let wait_ms = (deadline - now).as_millis().clamp(1, 20) as libc::c_int;
+        let mut fds: Vec<libc::pollfd> = [(out.is_some(), out_fd), (err.is_some(), err_fd)].iter().filter(|p| p.0).map(|p| libc::pollfd { fd: p.1, events: libc::POLLIN, revents: 0 }).collect();
+        if fds.is_empty() {
+            // both pipes closed and the provider still running: wait for it to exit
+            std::thread::sleep(std::time::Duration::from_millis(wait_ms as u64));
+            continue;
+        }
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) } < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        for f in fds.iter().filter(|f| f.revents != 0) {
+            // poll said readable or hung up: one read returns what is there without blocking, 0 at EOF
+            let got = if f.fd == out_fd { out.as_mut().map(|p| p.read(&mut buf)) } else { err.as_mut().map(|p| p.read(&mut buf)) };
+            let n = match got {
+                Some(Ok(n)) => n,
+                Some(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Some(Err(e)) => return Err(e),
+                None => continue,
+            };
+            if f.fd == out_fd {
+                if n == 0 {
+                    out = None;
+                } else {
+                    stdout.extend_from_slice(&buf[..n]);
+                    if stdout.len() as u64 > MAX_STDOUT {
+                        return Ok(Ended::TooMuch);
+                    }
+                }
+            } else if n == 0 {
+                err = None;
+            } else {
+                stderr.extend_from_slice(&buf[..n]);
+                if stderr.len() > 2 * STDERR_TAIL {
+                    stderr.drain(..stderr.len() - STDERR_TAIL);
+                }
+            }
+        }
     }
 }

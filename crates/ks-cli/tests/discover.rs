@@ -59,6 +59,33 @@ fn fake_provider() -> i32 {
             (String::new(), 0)
         }
         "crash" => ("not json\n".to_string(), 1),
+        // a helper the provider leaves behind (a binary, not a script), holding stdout and stderr open; never waited
+        // for on purpose: it outlives the provider
+        #[allow(clippy::zombie_processes)]
+        "orphan" | "orphan-hang" => {
+            let helper = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+            if let Some(p) = std::env::var_os(FAKE_LOG) {
+                fs::write(format!("{}.helper-pid", p.to_string_lossy()), helper.id().to_string()).unwrap();
+            }
+            if arg == "orphan-hang" {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+            (line(item("https://blog.example.com/orphan-1", "Agent memory with a helper left behind")) + &end("ok", Value::Null, false), 0)
+        }
+        // 400 KB of logging on stderr, as a verbose provider writes
+        "chatty" | "chatty-crash" => {
+            let mut e = std::io::stderr();
+            for _ in 0..400 {
+                e.write_all(&[b'x'; 999]).unwrap();
+                e.write_all(b"\n").unwrap();
+            }
+            if arg == "chatty-crash" {
+                e.write_all(b"the last words\n").unwrap();
+                (String::new(), 1)
+            } else {
+                (line(item("https://blog.example.com/chatty-1", "Agent memory from a verbose provider")) + &end("ok", Value::Null, false), 0)
+            }
+        }
         _ => {
             let all = [
                 ("https://blog.example.com/new-memory-2", "Long-term memory notes for agents"),
@@ -289,6 +316,70 @@ fn a_slow_or_broken_provider_fails_its_poll() {
     let v = json_out(&ks(&d, &["poll"], NOW));
     assert_eq!(v["stopped"][0]["status"], "failed");
     assert!(v["stopped"][0]["detail"].as_str().unwrap().contains("exit code 1"), "{v}");
+}
+
+/// Whether the helper the fake provider left behind is gone (exited, or a zombie waiting to be reaped).
+fn helper_gone(d: &Path) -> bool {
+    let pid = fs::read_to_string(d.join("provider-requests.log.helper-pid")).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let o = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
+        let stat = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if stat.is_empty() || stat.starts_with('Z') {
+            return true;
+        }
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The provider exits normally but a helper it started keeps stdout open: the poll does not wait for the helper (it
+/// holds the directory lock meanwhile), the helper is killed with the provider's process group, and the items count.
+#[test]
+fn a_helper_left_holding_the_providers_output_does_not_hold_the_poll() {
+    let t = Tmp::new();
+    let d = setup(&t, &["orphan"], 5);
+    let start = std::time::Instant::now();
+    let o = ks(&d, &["poll"], NOW);
+    let took = start.elapsed();
+    let v = json_out(&o);
+    assert!(took < std::time::Duration::from_secs(8), "the poll waited {took:?} for the helper");
+    assert_eq!(v["polled"][0]["status"], "ok", "{v}");
+    assert_eq!(v["polled"][0]["items"], 1, "{v}");
+    assert!(helper_gone(&d), "the helper outlived the poll");
+}
+
+/// A provider that times out is killed with its whole process group, so a helper holding its output dies too and
+/// the poll ends at the timeout.
+#[test]
+fn a_provider_timeout_kills_its_whole_process_group() {
+    let t = Tmp::new();
+    let d = setup(&t, &["orphan-hang"], 1);
+    let start = std::time::Instant::now();
+    let v = json_out(&ks(&d, &["poll"], NOW));
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "the poll took {took:?} with a 1 s timeout");
+    assert_eq!(v["stopped"][0]["status"], "failed", "{v}");
+    assert!(v["stopped"][0]["detail"].as_str().unwrap().contains("timeout"), "{v}");
+    assert!(helper_gone(&d), "the helper outlived the timeout");
+}
+
+/// A provider may log as much as it likes on stderr; a failed poll reports the last stderr line.
+#[test]
+fn a_chatty_provider_keeps_working_and_its_last_stderr_line_is_reported() {
+    let t = Tmp::new();
+    let d = setup(&t, &["chatty"], 30);
+    let v = json_out(&ks(&d, &["poll"], NOW));
+    assert_eq!(v["polled"][0]["status"], "ok", "{v}");
+    assert_eq!(v["polled"][0]["items"], 1, "{v}");
+
+    let t = Tmp::new();
+    let d = setup(&t, &["chatty-crash"], 30);
+    let v = json_out(&ks(&d, &["poll"], NOW));
+    let detail = v["stopped"][0]["detail"].as_str().unwrap();
+    assert!(detail.contains("exit code 1") && detail.contains("stderr: the last words"), "{v}");
 }
 
 #[test]
