@@ -86,6 +86,12 @@ pub struct PollResult {
 
 pub trait Provider {
     fn poll(&mut self, req: &PollRequest) -> PollResult;
+    /// Whether lists come newest first, so the newest item of one poll (the marker) ends the next poll's list. A provider
+    /// that ranks otherwise (a search engine ranks by relevance) returns false: its lists are never cut at a marker and
+    /// it keeps none; the items seen before are dropped as duplicates.
+    fn lists_newest_first(&self) -> bool {
+        true
+    }
 }
 
 /// The most items one poll may list; a provider that prints more is treated as broken.

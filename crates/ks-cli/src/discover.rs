@@ -15,7 +15,7 @@ use ks_core::discovery::novelty::{CardsNovelty, IndexNovelty, Novelty, Unavailab
 use ks_core::discovery::provider::{ExecProvider, PollEnd, PollItem, PollRequest, PollResult, Provider, Stop};
 use ks_core::discovery::schedule;
 use ks_core::discovery::stats::stats;
-use ks_core::discovery::store::{append_jsonl, Decision, Dir, Lock, Marker, QueueState, State};
+use ks_core::discovery::store::{append_jsonl, Decision, Dir, Lock, QueueState, State};
 use ks_core::index::{cards_fingerprint, Fingerprints, Index};
 use ks_core::vocab::Vocab;
 use serde_json::{json, Value};
@@ -408,8 +408,8 @@ pub fn result_from_answer(answer: &Value, seen: &HashSet<String>) -> PollResult 
                 })
                 .collect();
             let reached = items.iter().any(|i| canonical_url(&i.url).is_some_and(|c| seen.contains(&candidate_id(&c))));
-            let marker = items.first().map(|i| Marker { url: i.url.clone(), published_at: None });
-            PollResult { end: Some(PollEnd { pages_used: 1, marker, reached_marker: reached, status: "ok".into(), detail: None }), stop: None, items }
+            // no position marker: results come by relevance, and a new one may rank below last time's top result
+            PollResult { end: Some(PollEnd { pages_used: 1, marker: None, reached_marker: reached, status: "ok".into(), detail: None }), stop: None, items }
         }
         Some("needs_human") => {
             let what = format!("{}: {}", answer["event"].as_str().unwrap_or("needs_human"), answer["reason"].as_str().unwrap_or(""));
@@ -420,6 +420,10 @@ pub fn result_from_answer(answer: &Value, seen: &HashSet<String>) -> PollResult 
 }
 
 impl Provider for GoogleProvider {
+    fn lists_newest_first(&self) -> bool {
+        false
+    }
+
     fn poll(&mut self, req: &PollRequest) -> PollResult {
         let query = windowed_query(&req.channel.arg, self.now, self.window_days);
         let ask = json!({"cmd": "search", "query": query, "limit": self.limit, "mode": Mode::Headless.as_str(), "query_index": 1});
@@ -452,7 +456,7 @@ mod tests {
         assert!(r.stop.is_none());
         let end = r.end.unwrap();
         assert!(end.reached_marker, "a result seen before marks the incremental stop");
-        assert_eq!(end.marker.unwrap().url, "https://medium.com/@a/new?x=1");
+        assert!(end.marker.is_none(), "Google ranks by relevance: a position marker would cut off new results ranked lower");
         let human = result_from_answer(&json!({"status": "needs_human", "event": "CAPTCHA", "reason": "challenge"}), &seen);
         assert_eq!(human.stop.unwrap().0, Stop::Blocked);
         let failed = result_from_answer(&json!({"status": "error", "error": "boom"}), &seen);

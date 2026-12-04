@@ -1023,6 +1023,48 @@ fn recovery_in_memory_shows_what_a_killed_cycle_left_out() {
     assert!(again.decisions.is_empty() && again.queue.is_empty());
 }
 
+/// A provider that lists by relevance (a search engine), not newest first.
+struct RelevanceProvider(Vec<PollItem>);
+impl Provider for RelevanceProvider {
+    fn poll(&mut self, req: &PollRequest) -> PollResult {
+        let items = if req.channel.arg == "ai-agents" { self.0.clone() } else { vec![] };
+        PollResult { end: Some(PollEnd { pages_used: 1, marker: None, reached_marker: true, status: "ok".into(), detail: None }), stop: None, items }
+    }
+    fn lists_newest_first(&self) -> bool {
+        false
+    }
+}
+
+/// Search results come by relevance, so last time's top result says nothing about what is new: a new result ranked
+/// below it is kept, and only results seen before are dropped (as duplicates).
+#[test]
+fn a_relevance_ordered_list_is_not_cut_at_a_marker() {
+    let t = Tmp::new();
+    let d = write_dir(&t, "");
+    let mut st = State::load(&d).unwrap();
+    let old = stored(&mut st, "https://x.org/old-top", "Old top result about agent memory", 0.8, Band::Review);
+    append_jsonl(&d.candidates(), &[st.candidates[&old].clone()]).unwrap();
+    // the channel as a poll with a URL marker left it
+    let mut ch = channel(1, 0, 0, 0.5, Some(now() - DAY));
+    ch.marker = Some(Marker { url: "https://x.org/old-top".into(), published_at: None });
+    append_jsonl(&d.channels(), &[ch]).unwrap();
+    let list = vec![
+        item("https://x.org/new-1", "Agent memory for planning agents"),
+        item("https://x.org/old-top", "Old top result about agent memory"),
+        item("https://x.org/new-2", "Long-term memory stores compared"),
+        item("https://x.org/new-3", "Episodic agent memory in practice"),
+    ];
+    let mut providers = ProviderSet::default();
+    providers.add("search", &["medium.tag"], Box::new(RelevanceProvider(list)));
+    let r = cycle::poll(&d, &mut providers, &mut Unavailable("none".into()), now(), None).unwrap();
+    assert!(r.polled.iter().any(|p| p.channel == chan_id()), "{r:?}");
+    assert_eq!(r.dropped.get("duplicate: url"), Some(&1), "{r:?}");
+    let st = State::load(&d).unwrap();
+    for u in ["https://x.org/new-1", "https://x.org/new-2", "https://x.org/new-3"] {
+        assert!(st.candidates.contains_key(&candidate_id(&canonical_url(u).unwrap())), "{u} was cut off: {r:?}");
+    }
+}
+
 #[test]
 fn a_rate_limited_provider_is_not_polled_again_in_the_same_cycle() {
     let t = Tmp::new();

@@ -187,11 +187,12 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
         }
         let req = PollRequest { version: 1, op: "poll".into(), channel: ChannelRef { id: ch.id.clone(), kind: ch.kind.clone(), arg: ch.arg.clone() }, marker: ch.marker.clone(), max_pages };
         let res = provider.poll(&req);
+        let newest_first = provider.lists_newest_first();
         // a provider that stopped without a poll_end but listed items did load pages: count the most it may have
         let pages_used = res.end.as_ref().map_or(if res.items.is_empty() { 0 } else { max_pages }, |e| e.pages_used);
         left = left.saturating_sub(pages_used);
-        // the marker is enforced here too: nothing at or below it is new
-        let (kept, reached) = truncate_at_marker(res.items, ch.marker.as_ref());
+        // the marker is enforced here too: nothing at or below it is new (in a list that is newest first)
+        let (kept, reached) = if newest_first { truncate_at_marker(res.items, ch.marker.as_ref()) } else { (res.items, false) };
         let reached_marker = reached || res.end.as_ref().is_some_and(|e| e.reached_marker);
         let (status, detail) = match &res.stop {
             Some((s, d)) => {
@@ -205,7 +206,7 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
             provider: name,
             items: kept.len() as u64,
             pages_used,
-            marker: if res.stop.is_none() { res.end.and_then(|e| e.marker) } else { None },
+            marker: if res.stop.is_none() && newest_first { res.end.and_then(|e| e.marker) } else { None },
             reached_marker,
             status,
             detail,
