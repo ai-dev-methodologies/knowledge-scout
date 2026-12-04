@@ -21,14 +21,15 @@
 //!   `<P>doc:v<schema>:<ms>-<rand>:<card id>`;
 //! * `<P>builds` (SET): every build index that may exist, registered before it is created, so a build that crashed half
 //!   way is still found and removed;
-//! * `<P>meta-next` (HASH, transient), `<P>rebuild-lock` (string with a TTL), `<P>apply` (the application stream) and
-//!   `<P>auth:*` (API keys, see `auth`).
+//! * `<P>meta-next:<tag>` (HASH, transient, one per build), `<P>rebuild-lock` (string with a TTL), `<P>apply` (the
+//!   application stream) and `<P>auth:*` (API keys, see `auth`).
 //!
 //! A rebuild never touches the build that serves until the new one is complete: it writes and verifies a new build, then
-//! switches `<P>meta` to it in one step (RENAME of the staged `<P>meta-next`, while the lock still holds the rebuild's
-//! token), and only then drops the other builds. A rebuild that fails before the switch removes its own build and the
-//! old one keeps serving. Index schema 1 (ks 0.3.0 and earlier: one index `<P>idx` over `<P>card:<id>`, rebuilt in
-//! place) is refused by `check_fresh` and removed by the next rebuild.
+//! switches `<P>meta` to it in one step (RENAME of its staged `<P>meta-next:<tag>`, while the lock still holds the
+//! rebuild's token), and only then drops the other builds. The lock token fences every step that touches what another
+//! rebuild may own: the switch, the sweep's list of builds, and each of its delete batches (see `sweep`). A rebuild that
+//! fails before the switch removes its own build and the old one keeps serving. Index schema 1 (ks 0.3.0 and earlier:
+//! one index `<P>idx` over `<P>card:<id>`, rebuilt in place) is refused by `check_fresh` and removed by the next rebuild.
 use crate::card::Card;
 use crate::collect::{card_terms, md_paths, query_terms, rank_entries, unknown_terms, Entry, Found, Query, QueryTerms, Ranking, NON_WORD};
 use crate::vocab::Vocab;
@@ -66,6 +67,12 @@ const UNLOCK_LUA: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then return r
 /// all, so no search ever reads a half-written meta, and no field of the earlier meta is left.
 const SWITCH_META_LUA: &str = "if redis.call('GET', KEYS[1]) ~= ARGV[1] then redis.call('DEL', KEYS[2]) return 0 end \
      redis.call('RENAME', KEYS[2], KEYS[3]) return 1";
+/// The sweep's list of builds: SMEMBERS of KEYS[2] only while the lock (KEYS[1]) holds ARGV[1], else nil. A build
+/// another rebuild registers after taking the lock is never in it.
+const SWEEP_BUILDS_LUA: &str = "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return false end return redis.call('SMEMBERS', KEYS[2])";
+/// UNLINK KEYS[2..] only while the lock (KEYS[1]) holds ARGV[1]; returns how many keys were asked for, or -1.
+const UNLINK_LOCKED_LUA: &str = "if redis.call('GET', KEYS[1]) ~= ARGV[1] then return -1 end \
+     for i = 2, #KEYS do redis.call('UNLINK', KEYS[i]) end return #KEYS - 1";
 
 /// One build of the index: its RediSearch index and the key prefix of its JSON documents.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,6 +381,28 @@ impl Index {
         }
     }
 
+    /// `unlink_matching_if` for the sweep: each batch is deleted in one step that first checks that
+    /// `<prefix>rebuild-lock` still holds `token` (`UNLINK_LOCKED_LUA`). Another rebuild writes keys only after it took
+    /// the lock, so no key it wrote is ever deleted here. Fails at the first batch the lock no longer allows.
+    fn unlink_locked(&mut self, token: &str, pattern: &str, unlink: impl Fn(&str) -> bool) -> Result<()> {
+        let lock = self.k("rebuild-lock");
+        let mut cursor: u64 = 0;
+        loop {
+            let (next, mut keys): (u64, Vec<String>) = redis::cmd("SCAN").arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(1000).query(&mut self.con).map_err(rerr)?;
+            keys.retain(|k| unlink(k));
+            for chunk in keys.chunks(BATCH) {
+                let n: i64 = self.q(redis::cmd("EVAL").arg(UNLINK_LOCKED_LUA).arg(chunk.len() + 1).arg(&lock).arg(chunk).arg(token))?;
+                if n < 0 {
+                    return Err(Error::msg("the rebuild lock expired during the cleanup, so the rest was left alone"));
+                }
+            }
+            if next == 0 {
+                return Ok(());
+            }
+            cursor = next;
+        }
+    }
+
     /// Build a new index over `cards`, verify it, switch `meta` to it, then drop the older builds (see the module docs);
     /// until the switch the build that serves now keeps serving, also when this rebuild fails. One document per card id:
     /// the first card with an id wins, the rule `pool::load_pool` and `ks_get` apply. The application stream and the API
@@ -454,7 +483,7 @@ impl Index {
         let b = Build::new(&self.prefix)?;
         meta_fields.push(("index", b.index.clone()));
         meta_fields.push(("doc_prefix", b.docs.clone()));
-        let built = self.write_build(&b, docs).and_then(|()| self.verify_build(&b, docs.len(), eligible)).and_then(|()| self.write_meta(token, &meta_fields));
+        let built = self.write_build(&b, docs).and_then(|()| self.verify_build(&b, docs.len(), eligible)).and_then(|()| self.write_meta(token, &b, &meta_fields));
         if let Err(e) = built {
             return Err(match self.remove_build(&b) {
                 Ok(()) => e,
@@ -507,43 +536,58 @@ impl Index {
     fn remove_build(&mut self, b: &Build) -> Result<()> {
         self.drop_index(&b.index)?;
         self.unlink_matching(&format!("{}*", glob_escape(&b.docs)))?;
-        let (next, builds) = (self.k("meta-next"), self.k("builds"));
+        let (next, builds) = (self.staged_meta(b), self.k("builds"));
         self.q::<()>(redis::cmd("DEL").arg(&next))?;
         self.q::<()>(redis::cmd("SREM").arg(&builds).arg(&b.index))
     }
 
     /// After a switch to `keep`: drop every other registered build and the index of schema 1 (`<prefix>idx`), then
     /// delete every document that is not `keep`'s (`<prefix>doc:*`, which also catches the documents of a build whose
-    /// index is already gone, and the schema 1 `<prefix>card:*`), and only then unregister the dropped builds. Runs only
-    /// while this rebuild still holds the lock: a rebuild that took an expired lock registers its own build, which must
-    /// not be dropped under it.
+    /// index is already gone, and the schema 1 `<prefix>card:*`) and the staged metas crashed builds left
+    /// (`<prefix>meta-next:*`), and only then unregister the dropped builds. A rebuild that took an expired lock must not
+    /// lose its build under it, so this is fenced by the lock token: the list of builds is read in the same step that
+    /// checks the token (a build registered later is not in it), and every delete batch checks it again
+    /// (`unlink_locked`). Dropping a listed index needs no check: only builds registered while this rebuild held the
+    /// lock are listed, and none of them serves after the switch.
     fn sweep(&mut self, token: &str, keep: &Build) -> Result<()> {
-        let lock = self.k("rebuild-lock");
-        let holder: Option<String> = self.q(redis::cmd("GET").arg(&lock))?;
-        if holder.as_deref() != Some(token) {
+        let (lock, builds) = (self.k("rebuild-lock"), self.k("builds"));
+        let listed: Option<Vec<String>> = self.q(redis::cmd("EVAL").arg(SWEEP_BUILDS_LUA).arg(2).arg(&lock).arg(&builds).arg(token))?;
+        let Some(listed) = listed else {
             return Err(Error::msg("the rebuild lock expired, so the other builds were left alone"));
-        }
-        let builds = self.k("builds");
-        let others: Vec<String> = self.q::<Vec<String>>(redis::cmd("SMEMBERS").arg(&builds))?.into_iter().filter(|n| *n != keep.index).collect();
+        };
+        let others: Vec<String> = listed.into_iter().filter(|n| *n != keep.index).collect();
         for name in &others {
             self.drop_index(name)?;
         }
         let legacy = self.k("idx");
         self.drop_index(&legacy)?;
-        let (docs, legacy_docs) = (self.k("doc:"), self.k("card:"));
+        let (docs, legacy_docs, staged) = (self.k("doc:"), self.k("card:"), self.k("meta-next:"));
         let pattern = format!("{}*", glob_escape(&self.prefix));
-        self.unlink_matching_if(&pattern, |k| (k.starts_with(&docs) && !k.starts_with(&keep.docs)) || k.starts_with(&legacy_docs))?;
+        self.unlink_locked(token, &pattern, |k| (k.starts_with(&docs) && !k.starts_with(&keep.docs)) || k.starts_with(&legacy_docs) || k.starts_with(&staged))?;
         if !others.is_empty() {
             self.q::<()>(redis::cmd("SREM").arg(&builds).arg(&others))?;
         }
         Ok(())
     }
 
-    /// The switch: stage `fields` as `<prefix>meta-next`, then replace `meta` with it in one step while
-    /// `<prefix>rebuild-lock` still holds `token` (`SWITCH_META_LUA`). A rebuild whose lock expired (and may have been
+    /// Where the meta of `b` is staged before the switch: `<prefix>meta-next:<b's tag>`, one key per build, so a rebuild
+    /// whose lock expired can neither overwrite nor delete the meta another rebuild staged.
+    fn staged_meta(&mut self, b: &Build) -> String {
+        let idx = self.k("idx:");
+        let tag = b.index.strip_prefix(&idx).unwrap_or(&b.index).to_string();
+        self.k(&format!("meta-next:{tag}"))
+    }
+
+    /// The switch: stage `fields` (`stage_meta`), then replace `meta` with them in one step while
+    /// `<prefix>rebuild-lock` still holds `token` (`switch_meta`). A rebuild whose lock expired (and may have been
     /// taken by another rebuild meanwhile) switches nothing and fails.
-    fn write_meta(&mut self, token: &str, fields: &[(&str, String)]) -> Result<()> {
-        let (lock, next, meta) = (self.k("rebuild-lock"), self.k("meta-next"), self.k("meta"));
+    fn write_meta(&mut self, token: &str, b: &Build, fields: &[(&str, String)]) -> Result<()> {
+        self.stage_meta(b, fields)?;
+        self.switch_meta(token, b)
+    }
+
+    fn stage_meta(&mut self, b: &Build, fields: &[(&str, String)]) -> Result<()> {
+        let next = self.staged_meta(b);
         let mut stage = redis::pipe();
         stage.cmd("DEL").arg(&next).ignore();
         stage.cmd("HSET").arg(&next);
@@ -551,7 +595,12 @@ impl Index {
             stage.arg(*k).arg(v);
         }
         stage.ignore();
-        stage.query::<()>(&mut self.con).map_err(rerr)?;
+        stage.query::<()>(&mut self.con).map_err(rerr)
+    }
+
+    /// RENAME the staged meta of `b` over `meta` while the lock holds `token` (`SWITCH_META_LUA`).
+    fn switch_meta(&mut self, token: &str, b: &Build) -> Result<()> {
+        let (lock, next, meta) = (self.k("rebuild-lock"), self.staged_meta(b), self.k("meta"));
         let switched: i64 = self.q(redis::cmd("EVAL").arg(SWITCH_META_LUA).arg(3).arg(&lock).arg(&next).arg(&meta).arg(token))?;
         if switched != 1 {
             return Err(Error::msg(
@@ -863,18 +912,19 @@ mod tests {
         let old = vec![("stale".to_string(), "1".to_string())];
         let new = [("card_count", "3".to_string()), ("build_id", "b".to_string())];
         redis::cmd("HSET").arg(&meta).arg("stale").arg("1").query::<()>(&mut con).unwrap();
+        let b = Build::new(&prefix).unwrap();
 
         // the lock expired: nobody holds it
-        let e = idx.write_meta("mine", &new).unwrap_err().to_string();
+        let e = idx.write_meta("mine", &b, &new).unwrap_err().to_string();
         assert!(e.contains("lock expired") && e.contains("rebuild again"), "{e}");
         assert_eq!(meta_of(&mut idx), old, "meta written without the lock");
         // the lock expired and another rebuild took it
         redis::cmd("SET").arg(&lock).arg("theirs").query::<()>(&mut con).unwrap();
-        assert!(idx.write_meta("mine", &new).is_err());
+        assert!(idx.write_meta("mine", &b, &new).is_err());
         assert_eq!(meta_of(&mut idx), old, "meta written under another rebuild's lock");
         // still ours: the meta is replaced whole, no field of the old one is left
         redis::cmd("SET").arg(&lock).arg("mine").query::<()>(&mut con).unwrap();
-        idx.write_meta("mine", &new).unwrap();
+        idx.write_meta("mine", &b, &new).unwrap();
         assert_eq!(meta_of(&mut idx), vec![("build_id".to_string(), "b".to_string()), ("card_count".to_string(), "3".to_string())]);
 
         // a whole rebuild whose lock is gone by the time it switches leaves the meta as it was, and no trace of its build
@@ -885,7 +935,7 @@ mod tests {
         assert!(e.contains("lock expired"), "{e}");
         assert_eq!(meta_of(&mut idx), vec![("build_id".to_string(), "b".to_string()), ("card_count".to_string(), "3".to_string())], "meta switched by a rebuild that lost its lock");
         assert_eq!(keys(&mut con, &format!("{prefix}doc:*")), 0, "documents of the abandoned build");
-        assert_eq!(keys(&mut con, &format!("{prefix}meta-next")), 0);
+        assert_eq!(keys(&mut con, &format!("{prefix}meta-next*")), 0);
         let builds: Vec<String> = redis::cmd("SMEMBERS").arg(format!("{prefix}builds")).query(&mut con).unwrap();
         assert!(builds.is_empty(), "{builds:?}");
     }
@@ -953,7 +1003,7 @@ mod tests {
         idx.verify_build(&new, 1, 1).unwrap();
         assert_eq!(titles(&mut idx, &vocab), ["Old notes"], "verified, not switched");
         let fields = [("schema_version", SCHEMA_VERSION.to_string()), ("index", new.index.clone()), ("doc_prefix", new.docs.clone())];
-        idx.write_meta(&token, &fields).unwrap();
+        idx.write_meta(&token, &new, &fields).unwrap();
         assert_eq!(titles(&mut idx, &vocab), ["New notes"], "switched");
         // the old build still exists until the sweep, so a search that started before the switch could finish on it
         assert!(redis::cmd("FT.INFO").arg(&old.index).query::<Value>(&mut con).is_ok());
@@ -1016,5 +1066,54 @@ mod tests {
         let r = idx.rebuild(&[titled("path:a", "First notes"), titled("path:a", "Second notes")], &vocab, None).unwrap();
         assert_eq!((r.cards, r.eligible), (1, 1));
         assert_eq!(titles(&mut idx, &vocab), ["First notes"]);
+    }
+
+    #[test]
+    fn two_rebuilds_after_a_lock_expiry_never_cross_their_staged_metas() {
+        let Some(url) = crate::testkit::test_redis_url() else { return };
+        let prefix = format!("kstest-unit-stage-{}:", std::process::id());
+        let _purge = Purge(url.clone(), prefix.clone());
+        let mut idx = Index::connect(&url, &prefix).unwrap();
+        let mut con = redis::Client::open(url.as_str()).unwrap().get_connection().unwrap();
+        let lock = format!("{prefix}rebuild-lock");
+        // rebuild A's lock expired and rebuild B took it; both reach the switch
+        redis::cmd("SET").arg(&lock).arg("b-token").query::<()>(&mut con).unwrap();
+        let (a, b) = (Build::new(&prefix).unwrap(), Build::new(&prefix).unwrap());
+        let meta_a = [("build_id", "a".to_string()), ("index", a.index.clone())];
+        let meta_b = [("build_id", "b".to_string()), ("index", b.index.clone())];
+        // B stages, then A stages late (before B's switch)
+        idx.stage_meta(&b, &meta_b).unwrap();
+        idx.stage_meta(&a, &meta_a).unwrap();
+        idx.switch_meta("b-token", &b).unwrap();
+        assert_eq!(meta_of(&mut idx), vec![("build_id".to_string(), "b".to_string()), ("index".to_string(), b.index.clone())], "B switched meta to A's build");
+        // A cannot switch, and removing A's build leaves B's staged meta alone
+        assert!(idx.switch_meta("a-token", &a).is_err());
+        idx.stage_meta(&b, &meta_b).unwrap();
+        idx.remove_build(&a).unwrap();
+        idx.switch_meta("b-token", &b).unwrap_or_else(|e| panic!("A's cleanup removed B's staged meta: {e}"));
+        assert_eq!(meta_of(&mut idx)[0], ("build_id".to_string(), "b".to_string()));
+    }
+
+    #[test]
+    fn the_sweep_deletes_only_while_the_lock_holds_its_token() {
+        let Some(url) = crate::testkit::test_redis_url() else { return };
+        let prefix = format!("kstest-unit-unlink-{}:", std::process::id());
+        let _purge = Purge(url.clone(), prefix.clone());
+        let mut idx = Index::connect(&url, &prefix).unwrap();
+        let mut con = redis::Client::open(url.as_str()).unwrap().get_connection().unwrap();
+        let lock = format!("{prefix}rebuild-lock");
+        for i in 0..3 {
+            redis::cmd("SET").arg(format!("{prefix}doc:x:{i}")).arg("1").query::<()>(&mut con).unwrap();
+        }
+        let pattern = format!("{prefix}doc:*");
+        // the lock passed to another rebuild after the sweep's first check: the documents it may have written stay
+        redis::cmd("SET").arg(&lock).arg("theirs").query::<()>(&mut con).unwrap();
+        let e = idx.unlink_locked("mine", &pattern, |_| true).unwrap_err().to_string();
+        assert!(e.contains("lock expired"), "{e}");
+        assert_eq!(keys(&mut con, &pattern), 3, "deleted under another rebuild's lock");
+        // while the lock is its own, everything that matches goes
+        redis::cmd("SET").arg(&lock).arg("mine").query::<()>(&mut con).unwrap();
+        idx.unlink_locked("mine", &pattern, |_| true).unwrap();
+        assert_eq!(keys(&mut con, &pattern), 0);
     }
 }
