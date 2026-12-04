@@ -455,7 +455,8 @@ pub struct State {
     pub polls: Vec<PollRow>,
     /// Ids of the cards we already have (from `cards.data`).
     pub known_cards: HashSet<String>,
-    /// What was left out while loading (a line skipped, see `read_jsonl`), one message each, for the person running ks.
+    /// What was left out while loading (a line skipped, see `read_jsonl`; a card file that is not a card), one message
+    /// each, for the person running ks.
     pub warnings: Vec<String>,
 }
 
@@ -480,10 +481,19 @@ impl State {
     /// Read every file of `dir`, and the ids of the cards under `cards.data` when it is set.
     pub fn load(dir: &Dir) -> Result<State> {
         let mut st = State::new(DiscoveryConfig::load(&dir.config())?, Topics::load(&dir.topics())?);
-        if let Some(c) = &st.config.cards {
-            st.known_cards = crate::collect::load_cards(&dir.resolve(&c.data).join("cards"))?.into_iter().map(|c| c.id).collect();
-        }
         let mut w = vec![];
+        if let Some(c) = &st.config.cards {
+            // every card file counts as collected, valid or not; a file that is not a card at all is left out with a
+            // warning, as `ks card validate` leaves it out, instead of stopping discovery
+            for p in crate::collect::md_paths(&dir.resolve(&c.data).join("cards"))? {
+                match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|md| crate::card::Card::parse(&md).map_err(|e| e.to_string())) {
+                    Ok(card) => {
+                        st.known_cards.insert(card.id);
+                    }
+                    Err(e) => w.push(format!("{}: left out, not a card ({e})", p.display())),
+                }
+            }
+        }
         st.channels = latest_by_id(read_jsonl(&dir.channels(), &mut w)?, |r: &ChannelRow| r.id.clone());
         st.candidates = latest_by_id(read_jsonl(&dir.candidates(), &mut w)?, |r: &CandidateRow| r.id.clone());
         st.decisions = read_jsonl(&dir.decisions(), &mut w)?;

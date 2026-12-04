@@ -482,6 +482,31 @@ fn cards_we_have_are_dropped_as_duplicates_and_feed_novelty() {
     assert!(v["novelty"].as_str().unwrap().starts_with("unavailable"), "{v}");
 }
 
+/// One file under `cards.data` that is not a card is left out with a warning, as the validation gate does; every
+/// other card still counts as collected.
+#[test]
+fn a_file_that_is_not_a_card_is_left_out_with_a_warning() {
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    let data = t.join("data");
+    fs::create_dir_all(data.join("cards/mem")).unwrap();
+    fs::write(data.join("cards/mem/junk.md"), "not a card").unwrap();
+    let mut bread = ks_core::card::Card::new("https://blog.example.com/bread");
+    bread.title = Some("Baking bread at home".into());
+    fs::write(data.join(format!("cards/mem/{}.md", bread.id)), bread.render()).unwrap();
+    let cfg = fs::read_to_string(d.join("discovery.yaml")).unwrap();
+    fs::write(d.join("discovery.yaml"), format!("{cfg}cards:\n  data: ../data\n  novelty: off\n")).unwrap();
+
+    for cmd in [&["stats"][..], &["queue"], &["plan"], &["review"]] {
+        let o = ks(&d, cmd, NOW);
+        assert!(o.status.success(), "{cmd:?}: {}", err(&o));
+        assert!(err(&o).contains("warning") && err(&o).contains("junk.md"), "{cmd:?}: {}", err(&o));
+    }
+    let o = ks(&d, &["poll"], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(json_out(&o)["dropped"]["duplicate: url"], 1, "the bread card still counts as collected");
+}
+
 /// File novelty ranks the cards `ks search --backend file` serves: a card file the validation gate excludes (here it
 /// has no topic, so it sits in no topic directory) does not make a new article look already covered.
 #[test]
