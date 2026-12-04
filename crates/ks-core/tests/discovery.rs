@@ -144,16 +144,94 @@ fn jsonl_store_keeps_every_row_and_the_latest_row_per_id_wins() {
     let row = |state| QueueRow { id: "a".into(), url: "https://x.org/a".into(), topic: "t".into(), priority: 0.5, enqueued_at: format_ts(now()), state };
     append_jsonl(&p, &[row(QueueState::Pending)]).unwrap();
     append_jsonl(&p, &[row(QueueState::Fetched)]).unwrap();
-    let rows: Vec<QueueRow> = read_jsonl(&p).unwrap();
+    let rows: Vec<QueueRow> = read_jsonl(&p, &mut vec![]).unwrap();
     assert_eq!(rows.len(), 2, "append-only: the old row stays");
     let latest = latest_by_id(rows, |r| r.id.clone());
     assert_eq!(latest["a"].state, QueueState::Fetched);
     // a damaged line is an error, never skipped
     std::fs::write(&p, "{\"id\":\"a\"\n").unwrap();
-    let e = read_jsonl::<QueueRow>(&p).unwrap_err().to_string();
+    let e = read_jsonl::<QueueRow>(&p, &mut vec![]).unwrap_err().to_string();
     assert!(e.contains("line 1"), "{e}");
     // a missing file is an empty table
-    assert!(read_jsonl::<QueueRow>(&t.0.join("none.jsonl")).unwrap().is_empty());
+    assert!(read_jsonl::<QueueRow>(&t.0.join("none.jsonl"), &mut vec![]).unwrap().is_empty());
+}
+
+fn qrow(id: &str) -> QueueRow {
+    QueueRow { id: id.into(), url: format!("https://x.org/{id}"), topic: "t".into(), priority: 0.5, enqueued_at: format_ts(now()), state: QueueState::Pending }
+}
+
+fn line_of(r: &QueueRow) -> String {
+    serde_json::to_string(r).unwrap()
+}
+
+/// A writer killed mid-line leaves a last line without its newline. Reading skips it with a warning (the row was
+/// never written), and the next append removes it, so it never becomes a damaged line in the middle of the file.
+#[test]
+fn a_torn_last_line_is_skipped_with_a_warning_and_removed_by_the_next_append() {
+    let t = Tmp::new();
+    let p = t.0.join("queue.jsonl");
+    for torn in [&b"{\"id\":\"b\",\"url\":\"htt"[..], &b"{\"id\":\"b\",\"title\":\"caf\xc3"[..]] {
+        let mut bytes = format!("{}\n", line_of(&qrow("a"))).into_bytes();
+        bytes.extend_from_slice(torn);
+        std::fs::write(&p, &bytes).unwrap();
+        let mut warnings = vec![];
+        let rows: Vec<QueueRow> = read_jsonl(&p, &mut warnings).unwrap();
+        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("queue.jsonl") && warnings[0].contains("line 2"), "{warnings:?}");
+
+        append_jsonl(&p, &[qrow("c")]).unwrap();
+        let mut warnings = vec![];
+        let rows: Vec<QueueRow> = read_jsonl(&p, &mut warnings).unwrap();
+        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(std::fs::read(&p).unwrap(), format!("{}\n{}\n", line_of(&qrow("a")), line_of(&qrow("c"))).into_bytes());
+    }
+}
+
+/// A whole row that lost only its newline is kept, and the next append finishes the line instead of merging rows.
+#[test]
+fn a_last_row_missing_only_its_newline_is_kept_and_finished_by_the_next_append() {
+    let t = Tmp::new();
+    let p = t.0.join("queue.jsonl");
+    std::fs::write(&p, line_of(&qrow("a"))).unwrap();
+    let mut warnings = vec![];
+    assert_eq!(read_jsonl::<QueueRow>(&p, &mut warnings).unwrap().len(), 1);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    append_jsonl(&p, &[qrow("b")]).unwrap();
+    let rows: Vec<QueueRow> = read_jsonl(&p, &mut warnings).unwrap();
+    assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+}
+
+/// A damaged line with rows after it is not a cut-short write: the read fails and names the file and line.
+#[test]
+fn a_damaged_line_inside_a_ks_file_is_an_error_naming_the_file_and_line() {
+    let t = Tmp::new();
+    let p = t.0.join("queue.jsonl");
+    std::fs::write(&p, format!("{}\n{{\"id\":\"b\",\"url\n{}\n", line_of(&qrow("a")), line_of(&qrow("c")))).unwrap();
+    let e = read_jsonl::<QueueRow>(&p, &mut vec![]).unwrap_err().to_string();
+    assert!(e.contains("queue.jsonl") && e.contains("line 2"), "{e}");
+}
+
+/// `fetch-events.jsonl` belongs to the collector, which appends without the directory lock: no line of it ever stops
+/// ks. A damaged line, in the middle or cut short at the end, is skipped with a warning naming the file and line.
+#[test]
+fn damaged_fetch_events_never_stop_ks() {
+    let t = Tmp::new();
+    let d = write_dir(&t, "");
+    let ev = |id: &str| format!("{{\"id\":\"{id}\",\"url\":\"https://x.org/{id}\",\"event\":\"fetched\",\"at\":\"2026-12-02T00:00:00Z\"}}");
+    std::fs::write(d.fetch_events(), format!("{}\n{{\"id\":\"b\",\"ur{}\n{}\n{{\"id\":\"d\"", ev("a"), ev("c"), ev("e"))).unwrap();
+    let st = State::load(&d).unwrap();
+    assert_eq!(st.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "e"]);
+    assert_eq!(st.warnings.len(), 2, "{:?}", st.warnings);
+    assert!(st.warnings[0].contains("fetch-events.jsonl") && st.warnings[0].contains("line 2"), "{:?}", st.warnings);
+    assert!(st.warnings[1].contains("line 4"), "{:?}", st.warnings);
+    // a cut-short last line of a ks file is a warning too; one inside it is an error
+    std::fs::write(d.candidates(), "{\"id\":\"x\",\"ur").unwrap();
+    assert_eq!(State::load(&d).unwrap().warnings.len(), 3);
+    std::fs::write(d.candidates(), "{\"id\":\"x\",\"ur\n\n").unwrap();
+    let e = State::load(&d).unwrap_err().to_string();
+    assert!(e.contains("candidates.jsonl") && e.contains("line 1"), "{e}");
 }
 
 #[test]

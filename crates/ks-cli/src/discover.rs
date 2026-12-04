@@ -118,6 +118,15 @@ fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).expect("json serializes"));
 }
 
+/// The directory's state. Each warning (a line skipped while reading, a card file left out) goes to stderr.
+fn load(dir: &Dir) -> Result<State> {
+    let st = State::load(dir)?;
+    for w in &st.warnings {
+        eprintln!("ks discover: warning: {w}");
+    }
+    Ok(st)
+}
+
 pub fn run(cmd: DiscoverCmd) -> Result<ExitCode> {
     match cmd {
         DiscoverCmd::Init(d) => init(&d),
@@ -127,7 +136,7 @@ pub fn run(cmd: DiscoverCmd) -> Result<ExitCode> {
         DiscoverCmd::Decide { d, digest, reply, id, accept, reject, reason } => decide(&d, digest, reply, id, accept, reject, reason),
         DiscoverCmd::Queue { d, state, limit } => queue(&d, state, limit),
         DiscoverCmd::Stats(d) => {
-            print_json(&stats(&State::load(&d.dir())?));
+            print_json(&stats(&load(&d.dir())?));
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -153,7 +162,7 @@ fn init(d: &DirArg) -> Result<ExitCode> {
 }
 
 fn plan(d: &DirArg) -> Result<ExitCode> {
-    let st = State::load(&d.dir())?;
+    let st = load(&d.dir())?;
     let now = d.now()?;
     let kinds: HashSet<String> = st.config.providers.values().flat_map(|p| p.kinds.iter().cloned()).collect();
     let mut v = serde_json::to_value(schedule::plan(&st, now, &kinds))?;
@@ -215,7 +224,7 @@ fn poll(d: &DirArg, max_channels: Option<usize>) -> Result<ExitCode> {
     let dir = d.dir();
     let now = d.now()?;
     // validated (and the cards read) before any provider runs
-    let st = State::load(&dir)?;
+    let st = load(&dir)?;
     let mut set = providers(&dir, &st, now)?;
     let (mut nov, what) = novelty(&dir, &st);
     let report = cycle::poll(&dir, &mut set, nov.as_mut(), now, max_channels)?;
@@ -234,7 +243,7 @@ fn clean(s: &str) -> String {
 fn review(d: &DirArg, format: Format) -> Result<ExitCode> {
     let dir = d.dir();
     let _lock = Lock::acquire(&dir)?;
-    let st = State::load(&dir)?;
+    let st = load(&dir)?;
     let dg = digest::build(&st, d.now()?);
     // the same items as the last digest: it keeps its id and is not stored again
     if st.digests.last().is_none_or(|l| l.digest_id != dg.digest_id) && !dg.items.is_empty() {
@@ -290,7 +299,7 @@ fn decide(d: &DirArg, digest_id: Option<String>, reply: Option<String>, id: Opti
     let dir = d.dir();
     let now = d.now()?;
     let _lock = Lock::acquire(&dir)?;
-    let st = State::load(&dir)?;
+    let st = load(&dir)?;
     let applied = match (digest_id, id) {
         (Some(did), None) => {
             let dg = st.digests.iter().rev().find(|x| x.digest_id == did).with_context(|| format!("no digest {did} in {}", dir.digests().display()))?;
@@ -320,7 +329,7 @@ fn decide(d: &DirArg, digest_id: Option<String>, reply: Option<String>, id: Opti
 }
 
 fn queue(d: &DirArg, state: QueueStateArg, limit: Option<usize>) -> Result<ExitCode> {
-    let st = State::load(&d.dir())?;
+    let st = load(&d.dir())?;
     let want = match state {
         QueueStateArg::Pending => Some(QueueState::Pending),
         QueueStateArg::Fetched => Some(QueueState::Fetched),

@@ -14,7 +14,9 @@
 //! and `polls.jsonl` (one row per provider poll: pages spent, status; the basis of `stats`).
 //!
 //! A line that does not parse is an error, never skipped: skipping would hide damage and could decide or queue an
-//! article twice.
+//! article twice. Two exceptions, each skipped with a warning: a last line without its newline, which is a write cut
+//! short (`append_jsonl` removes it before its next write), and any damaged line of `fetch-events.jsonl`, which the
+//! collector appends without the lock and ks never writes.
 use super::clock::{parse_ts, Ts};
 use super::config::{DiscoveryConfig, Topics};
 use crate::{Error, Result};
@@ -311,19 +313,39 @@ pub struct PollRow {
     pub detail: Option<String>,
 }
 
-/// Every row of a JSONL file. A missing file is an empty table; a line that does not parse is an error.
-pub fn read_jsonl<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
+/// Every row of a JSONL file ks writes. A missing file is an empty table. A line that does not parse is an error
+/// naming the file and line, except a last line without its newline: that is a write cut short (the writer was
+/// killed), so its row was never written. It is skipped with a warning, and the next `append_jsonl` removes it.
+pub fn read_jsonl<T: DeserializeOwned>(path: &Path, warnings: &mut Vec<String>) -> Result<Vec<T>> {
+    read_lines(path, false, warnings)
+}
+
+/// Every row of a file another program appends to without the directory lock (`fetch-events.jsonl`). ks cannot repair
+/// it, so its damage never stops ks: a line that does not parse, wherever it is, is skipped with a warning naming the
+/// file and line.
+pub fn read_foreign_jsonl<T: DeserializeOwned>(path: &Path, warnings: &mut Vec<String>) -> Result<Vec<T>> {
+    read_lines(path, true, warnings)
+}
+
+fn read_lines<T: DeserializeOwned>(path: &Path, foreign: bool, warnings: &mut Vec<String>) -> Result<Vec<T>> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(io_err(path, e)),
     };
+    let lines: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
+    // the part after the last newline: empty when the file ends with one
+    let unterminated = lines.len() - 1;
     let mut rows = vec![];
-    for (i, line) in text.split('\n').enumerate() {
-        if line.trim().is_empty() {
-            continue;
+    for (i, line) in lines.into_iter().enumerate() {
+        let parsed = std::str::from_utf8(line).map_err(|e| e.to_string()).and_then(|s| if s.trim().is_empty() { Ok(None) } else { serde_json::from_str::<T>(s).map(Some).map_err(|e| e.to_string()) });
+        match parsed {
+            Ok(Some(r)) => rows.push(r),
+            Ok(None) => {}
+            Err(e) if i == unterminated => warnings.push(format!("{}: line {}: skipped a last line cut short, with no newline ({e})", path.display(), i + 1)),
+            Err(e) if foreign => warnings.push(format!("{}: line {}: skipped a line that does not parse ({e})", path.display(), i + 1)),
+            Err(e) => return Err(Error::msg(format!("{}: line {}: {e}", path.display(), i + 1))),
         }
-        rows.push(serde_json::from_str(line).map_err(|e| Error::msg(format!("{}: line {}: {e}", path.display(), i + 1)))?);
     }
     Ok(rows)
 }
@@ -343,8 +365,28 @@ pub(crate) fn json_line<T: Serialize>(row: &T) -> String {
     out
 }
 
-/// Append `rows` as one write. The file is created with mode 0600 and never written through a symlink.
-pub fn append_jsonl<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
+/// Where the last line of a file of `len` bytes starts: just after its last newline, or 0.
+fn last_line_start(f: &mut std::fs::File, len: u64) -> std::io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut buf = [0u8; 8192];
+    let mut end = len;
+    while end > 0 {
+        let start = end.saturating_sub(buf.len() as u64);
+        let n = (end - start) as usize;
+        f.seek(SeekFrom::Start(start))?;
+        f.read_exact(&mut buf[..n])?;
+        if let Some(i) = buf[..n].iter().rposition(|&b| b == b'\n') {
+            return Ok(start + i as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
+/// Append `rows` as one write. The file is created with mode 0600 and never written through a symlink. A last line
+/// without its newline (a writer killed mid-way) is settled first, so rows never merge: a whole row gets its
+/// newline, and a row cut short (one that does not parse, which `read_jsonl` skips) is removed.
+pub fn append_jsonl<T: Serialize + DeserializeOwned>(path: &Path, rows: &[T]) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
     use std::os::unix::fs::OpenOptionsExt;
     if rows.is_empty() {
@@ -352,13 +394,15 @@ pub fn append_jsonl<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
     }
     let mut f = std::fs::OpenOptions::new().read(true).append(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| io_err(path, e))?;
     let mut out = String::new();
-    // a last line without its newline (a writer killed mid-way) is finished first, so rows never merge
     let len = f.metadata().map_err(|e| io_err(path, e))?.len();
-    if len > 0 {
-        let mut last = [0u8; 1];
-        f.seek(SeekFrom::Start(len - 1)).and_then(|_| f.read_exact(&mut last)).map_err(|e| io_err(path, e))?;
-        if last[0] != b'\n' {
+    let start = last_line_start(&mut f, len).map_err(|e| io_err(path, e))?;
+    if start < len {
+        let mut tail = vec![0u8; (len - start) as usize];
+        f.seek(SeekFrom::Start(start)).and_then(|_| f.read_exact(&mut tail)).map_err(|e| io_err(path, e))?;
+        if serde_json::from_slice::<T>(&tail).is_ok() {
             out.push('\n');
+        } else {
+            f.set_len(start).map_err(|e| io_err(path, e))?;
         }
     }
     for r in rows {
@@ -411,6 +455,8 @@ pub struct State {
     pub polls: Vec<PollRow>,
     /// Ids of the cards we already have (from `cards.data`).
     pub known_cards: HashSet<String>,
+    /// What was left out while loading (a line skipped, see `read_jsonl`), one message each, for the person running ks.
+    pub warnings: Vec<String>,
 }
 
 impl State {
@@ -427,6 +473,7 @@ impl State {
             calibration: vec![],
             polls: vec![],
             known_cards: HashSet::new(),
+            warnings: vec![],
         }
     }
 
@@ -436,14 +483,16 @@ impl State {
         if let Some(c) = &st.config.cards {
             st.known_cards = crate::collect::load_cards(&dir.resolve(&c.data).join("cards"))?.into_iter().map(|c| c.id).collect();
         }
-        st.channels = latest_by_id(read_jsonl(&dir.channels())?, |r: &ChannelRow| r.id.clone());
-        st.candidates = latest_by_id(read_jsonl(&dir.candidates())?, |r: &CandidateRow| r.id.clone());
-        st.decisions = read_jsonl(&dir.decisions())?;
-        st.queue = latest_by_id(read_jsonl(&dir.queue())?, |r: &QueueRow| r.id.clone());
-        st.events = read_jsonl(&dir.fetch_events())?;
-        st.digests = read_jsonl(&dir.digests())?;
-        st.calibration = read_jsonl(&dir.calibration())?;
-        st.polls = read_jsonl(&dir.polls())?;
+        let mut w = vec![];
+        st.channels = latest_by_id(read_jsonl(&dir.channels(), &mut w)?, |r: &ChannelRow| r.id.clone());
+        st.candidates = latest_by_id(read_jsonl(&dir.candidates(), &mut w)?, |r: &CandidateRow| r.id.clone());
+        st.decisions = read_jsonl(&dir.decisions(), &mut w)?;
+        st.queue = latest_by_id(read_jsonl(&dir.queue(), &mut w)?, |r: &QueueRow| r.id.clone());
+        st.events = read_foreign_jsonl(&dir.fetch_events(), &mut w)?;
+        st.digests = read_jsonl(&dir.digests(), &mut w)?;
+        st.calibration = read_jsonl(&dir.calibration(), &mut w)?;
+        st.polls = read_jsonl(&dir.polls(), &mut w)?;
+        st.warnings = w;
         Ok(st)
     }
 

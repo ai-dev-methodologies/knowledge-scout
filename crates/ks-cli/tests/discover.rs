@@ -382,6 +382,28 @@ fn a_chatty_provider_keeps_working_and_its_last_stderr_line_is_reported() {
     assert!(detail.contains("exit code 1") && detail.contains("stderr: the last words"), "{v}");
 }
 
+/// A collector caught mid-append (or killed) and a ks run killed mid-write leave a last line cut short. Every command
+/// keeps working and warns; the next ks write removes the cut-short line from the file ks owns.
+#[test]
+fn a_line_cut_short_warns_and_stops_no_command() {
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    assert!(ks(&d, &["poll"], NOW).status.success());
+    let mut f = fs::OpenOptions::new().append(true).create(true).open(d.join("fetch-events.jsonl")).unwrap();
+    f.write_all(b"{\"id\":\"x\",\"url\":\"https://blog.example").unwrap();
+    let mut f = fs::OpenOptions::new().append(true).open(d.join("candidates.jsonl")).unwrap();
+    f.write_all(b"{\"id\":\"y\",\"ti").unwrap();
+    for cmd in [&["queue"][..], &["stats"], &["plan"], &["review"], &["poll"]] {
+        let o = ks(&d, cmd, "2026-12-02T18:00:00Z");
+        assert!(o.status.success(), "{cmd:?}: {}", err(&o));
+        assert!(err(&o).contains("fetch-events.jsonl: line 1: skipped"), "{cmd:?}: {}", err(&o));
+    }
+    // the poll wrote candidates: the cut-short line is gone from that file, and every line parses
+    let text = fs::read_to_string(d.join("candidates.jsonl")).unwrap();
+    assert!(!text.contains("\"ti{"), "{text}");
+    assert!(text.ends_with('\n') && rows(&d.join("candidates.jsonl")).len() == 4, "{text}");
+}
+
 #[test]
 fn a_script_as_provider_exec_is_refused() {
     let t = Tmp::new();
