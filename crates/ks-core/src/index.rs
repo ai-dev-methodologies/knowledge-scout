@@ -963,4 +963,58 @@ mod tests {
         assert_eq!(titles(&mut idx, &vocab), ["New notes"]);
         assert!(idx.unlock_rebuild(&token).unwrap());
     }
+
+    #[test]
+    fn sweep_drops_nothing_once_the_lock_is_not_its_own() {
+        let Some(url) = crate::testkit::test_redis_url() else { return };
+        let prefix = format!("kstest-unit-sweep-{}:", std::process::id());
+        let _purge = Purge(url.clone(), prefix.clone());
+        let mut idx = Index::connect(&url, &prefix).unwrap();
+        let mut con = redis::Client::open(url.as_str()).unwrap().get_connection().unwrap();
+        let vocab = Vocab::from_json(r#"{"version":1,"terms":[]}"#, "t").unwrap();
+        idx.rebuild(&[titled("path:a", "Old notes")], &vocab, None).unwrap();
+        let old = Build::of_meta(&idx.meta().unwrap()).unwrap();
+        // this rebuild wrote its build; its lock then expired and another rebuild took it
+        let new = Build::new(&prefix).unwrap();
+        let card = titled("path:a", "New notes");
+        idx.write_build(&new, &[(card.id.clone(), doc(&card, &vocab))]).unwrap();
+        redis::cmd("SET").arg(format!("{prefix}rebuild-lock")).arg("theirs").query::<()>(&mut con).unwrap();
+        let e = idx.sweep("mine", &new).unwrap_err().to_string();
+        assert!(e.contains("lock expired"), "{e}");
+        assert!(redis::cmd("FT.INFO").arg(&old.index).query::<Value>(&mut con).is_ok(), "the other build's index was dropped");
+        assert_eq!(keys(&mut con, &format!("{}*", old.docs)), 1, "the other build's documents were deleted");
+        let builds: Vec<String> = redis::cmd("SMEMBERS").arg(format!("{prefix}builds")).query(&mut con).unwrap();
+        assert!(builds.contains(&old.index), "the other build was unregistered: {builds:?}");
+    }
+
+    #[test]
+    fn verify_counts_the_eligible_documents_as_well_as_the_total() {
+        let Some(url) = crate::testkit::test_redis_url() else { return };
+        let prefix = format!("kstest-unit-eligible-{}:", std::process::id());
+        let _purge = Purge(url.clone(), prefix.clone());
+        let mut idx = Index::connect(&url, &prefix).unwrap();
+        let vocab = Vocab::from_json(r#"{"version":1,"terms":[]}"#, "t").unwrap();
+        let shown = titled("path:a", "Shown notes");
+        let mut skipped = titled("path:b", "Skipped notes");
+        skipped.skip_reason = Some("not_technical".into());
+        let b = Build::new(&prefix).unwrap();
+        idx.write_build(&b, &[(shown.id.clone(), doc(&shown, &vocab)), (skipped.id.clone(), doc(&skipped, &vocab))]).unwrap();
+        idx.verify_build(&b, 2, 1).unwrap();
+        // the right total but the wrong number of eligible documents
+        let e = idx.verify_build(&b, 2, 2).unwrap_err().to_string();
+        assert!(e.contains("verification failed") && e.contains("holds 2 cards (1 eligible)"), "{e}");
+    }
+
+    #[test]
+    fn rebuild_keeps_the_first_card_of_an_id() {
+        let Some(url) = crate::testkit::test_redis_url() else { return };
+        let prefix = format!("kstest-unit-dup-{}:", std::process::id());
+        let _purge = Purge(url.clone(), prefix.clone());
+        let mut idx = Index::connect(&url, &prefix).unwrap();
+        let vocab = Vocab::from_json(r#"{"version":1,"terms":[]}"#, "t").unwrap();
+        // the rule pool::load_pool and find_card apply, so a direct caller gets the card ks_get would return
+        let r = idx.rebuild(&[titled("path:a", "First notes"), titled("path:a", "Second notes")], &vocab, None).unwrap();
+        assert_eq!((r.cards, r.eligible), (1, 1));
+        assert_eq!(titles(&mut idx, &vocab), ["First notes"]);
+    }
 }
