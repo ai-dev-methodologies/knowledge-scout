@@ -1125,3 +1125,41 @@ fn novelty_over_the_redis_index_agrees_with_the_card_files() {
     assert_eq!(got, PROBES.iter().map(|p| files.max_similarity(p, "")).collect::<Vec<_>>());
     assert!(redis.failed.is_none());
 }
+
+/// Card A matches one vocabulary term of the title, card B holds every word of it. Search ranks A first (vocabulary
+/// matches before text hits), but B is the near-duplicate: N measures the most similar of the top cards, not the
+/// top-ranked one.
+fn near_duplicate_pool() -> (Vec<ks_core::card::Card>, ks_core::vocab::Vocab) {
+    let vocab = ks_core::vocab::Vocab::from_json(r#"{"version":1,"terms":[{"term":"kubernetes","facet":"entity","aliases":[]}]}"#, "t").unwrap();
+    let mut a = ks_core::card::Card::new("https://x.org/a");
+    a.title = Some("Cluster notes".into());
+    a.tech_keywords = vec!["kubernetes".into()];
+    let mut b = ks_core::card::Card::new("https://x.org/b");
+    b.title = Some("Release notes".into());
+    b.summary = vec!["How kubernetes rollback works, deployment strategies explained step by step".into()];
+    (vec![a, b], vocab)
+}
+
+const NEAR_DUPLICATE: &str = "Kubernetes rollback deployment strategies explained";
+
+#[test]
+fn novelty_takes_the_most_similar_of_the_top_cards_not_the_top_ranked_one() {
+    let (cards, vocab) = near_duplicate_pool();
+    let mut n = ks_core::discovery::novelty::CardsNovelty { cards, vocab };
+    assert_eq!(n.max_similarity(NEAR_DUPLICATE, ""), Some(1.0));
+}
+
+#[test]
+fn novelty_over_the_redis_index_takes_the_most_similar_of_the_top_cards() {
+    let Some(url) = ks_core::testkit::test_redis_url() else { return };
+    let prefix = format!("kstest-discovery-near-{}:", std::process::id());
+    let fp = ks_core::index::Fingerprints { vocab_fp: "v".into(), cards_fp: "c".into() };
+    let (cards, vocab) = near_duplicate_pool();
+    let mut index = ks_core::index::Index::connect(&url, &prefix).unwrap();
+    index.rebuild_with(&cards, &vocab, None, &fp).unwrap();
+    let checked = index.check_fresh(&fp, "rebuild").unwrap();
+    let mut redis = ks_core::discovery::novelty::IndexNovelty { index, checked, vocab, failed: None };
+    let got = redis.max_similarity(NEAR_DUPLICATE, "");
+    ks_core::index::Index::connect(&url, &prefix).unwrap().purge().unwrap();
+    assert_eq!(got, Some(1.0), "{:?}", redis.failed);
+}

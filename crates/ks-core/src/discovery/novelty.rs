@@ -2,8 +2,9 @@
 //! curates its own collection.
 //!
 //! The article's title and subtitle become a `ks search` query (words of at least three letters, stopwords removed);
-//! the similarity is the share of those words the best-matching card contains. [`CardsNovelty`] searches the card
-//! files, [`IndexNovelty`] the Redis index; both rank exactly as `ks search` does.
+//! the similarity is the share of those words the best-matching card contains, among the top [`TOP_CARDS`] cards
+//! search ranks (search puts vocabulary matches before text hits, so the closest card need not rank first).
+//! [`CardsNovelty`] searches the card files, [`IndexNovelty`] the Redis index; both rank exactly as `ks search` does.
 use super::score::tokenize;
 use crate::card::Card;
 use crate::collect::{collect_ranked, Query, Ranking, MAX_TERMS, MAX_TERM_CHARS};
@@ -55,7 +56,11 @@ fn query(terms: &[String]) -> Query {
     Query { qid: "novelty".into(), query: terms.join(" "), terms: Some(terms.to_vec()) }
 }
 
-/// The similarity of the top card of one ranking (text hits over query terms).
+/// How many of the top-ranked cards N compares with. Ceiling: a near-duplicate ranked below this many cards (each
+/// matching more vocabulary terms of the title) is missed; raise it if reviews show such misses.
+pub const TOP_CARDS: usize = 20;
+
+/// The highest similarity among the cards of one ranking (text hits over query terms).
 fn best(r: &Ranking, terms: usize) -> f64 {
     r.found.iter().map(|f| similarity(f.text_hits.len(), terms)).fold(0.0, f64::max)
 }
@@ -72,7 +77,7 @@ impl Novelty for CardsNovelty {
         if terms.is_empty() {
             return Some(0.0);
         }
-        let r = collect_ranked(&self.cards, &self.vocab, &[query(&terms)], 1);
+        let r = collect_ranked(&self.cards, &self.vocab, &[query(&terms)], TOP_CARDS);
         Some(r.first().map_or(0.0, |r| best(r, terms.len())))
     }
 }
@@ -95,7 +100,7 @@ impl Novelty for IndexNovelty {
         if terms.is_empty() {
             return Some(0.0);
         }
-        match self.index.search_checked(&self.checked, &self.vocab, &[query(&terms)], 1) {
+        match self.index.search_checked(&self.checked, &self.vocab, &[query(&terms)], TOP_CARDS) {
             Ok(r) => Some(r.first().map_or(0.0, |r| best(r, terms.len()))),
             Err(e) => {
                 self.failed = Some(e.to_string());
