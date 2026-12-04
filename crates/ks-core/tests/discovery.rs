@@ -1163,3 +1163,40 @@ fn novelty_over_the_redis_index_takes_the_most_similar_of_the_top_cards() {
     ks_core::index::Index::connect(&url, &prefix).unwrap().purge().unwrap();
     assert_eq!(got, Some(1.0), "{:?}", redis.failed);
 }
+
+/// A state where the evidence asks to lower τ_hi: audited auto-accepts all right, and people accepting what sits just
+/// below τ_hi.
+fn asks_to_lower(selection: &str, tau: f64, step: f64) -> State {
+    let mut st = State::new(config(&format!("selection:\n{selection}")), Topics::parse(TOPICS).unwrap());
+    for i in 0..5 {
+        audited(&mut st, i, 0.95, Decision::Accept);
+    }
+    let near = tau - step / 2.0;
+    for i in 0..5 {
+        let id = stored(&mut st, &format!("https://x.org/near{i}"), &format!("Near {i}"), near, Band::Review);
+        st.decisions.push(decision(&id, Decision::Accept, By::Human, near, now()));
+    }
+    st
+}
+
+#[test]
+fn lowering_tau_hi_stops_at_tau_hi_min() {
+    let st = asks_to_lower("  tau_hi: 0.37\n  tau_lo: 0.15\n  tau_hi_min: 0.35\n  tau_step: 0.05\n", 0.37, 0.05);
+    let row = calibrate::adjust(&st, now()).expect("lowered");
+    assert!((row.tau_hi_new - 0.35).abs() < 1e-9, "{row:?}");
+}
+
+#[test]
+fn lowering_tau_hi_stays_a_step_above_tau_lo() {
+    let st = asks_to_lower("  tau_hi: 0.37\n  tau_lo: 0.3\n  tau_hi_min: 0.2\n  tau_step: 0.05\n", 0.37, 0.05);
+    let row = calibrate::adjust(&st, now()).expect("lowered");
+    assert!((row.tau_hi_new - 0.35).abs() < 1e-9, "{row:?}");
+}
+
+/// When τ_lo + step is already above τ_hi there is no room to lower it: τ_hi stays, it is never raised by a step that
+/// says "lower" (and never above tau_hi_max).
+#[test]
+fn a_lowering_step_never_raises_tau_hi() {
+    let st = asks_to_lower("  tau_hi: 0.2\n  tau_lo: 0.18\n  tau_hi_min: 0.1\n  tau_hi_max: 0.2\n  tau_step: 0.05\n", 0.2, 0.05);
+    assert_eq!(calibrate::adjust(&st, now()), None);
+}

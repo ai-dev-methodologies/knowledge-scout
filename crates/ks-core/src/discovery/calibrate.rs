@@ -100,7 +100,8 @@ pub fn adjust(st: &State, now: Ts) -> Option<CalibrationRow> {
         let new = (tau + cfg.tau_step).min(cfg.tau_hi_max);
         (new, format!("auto-accept precision {precision:.3} on {} audit samples is below the target {}: raise τ_hi", r.audited_accepts, cfg.precision_target))
     } else if r.near_band_samples >= cfg.calibration_min_samples && r.near_band_accept_rate.is_some_and(|x| x >= cfg.precision_target) {
-        let new = (tau - cfg.tau_step).max(cfg.tau_hi_min).max(cfg.tau_lo + cfg.tau_step);
+        // floors: tau_hi_min and a step above tau_lo; a floor above τ_hi leaves no room, and lowering never raises it
+        let new = (tau - cfg.tau_step).max(cfg.tau_hi_min).max(cfg.tau_lo + cfg.tau_step).min(tau);
         let near = r.near_band_accept_rate.unwrap_or(0.0);
         (new, format!("auto-accept precision {precision:.3} meets the target and people accepted {near:.3} of {} items just below τ_hi: lower τ_hi", r.near_band_samples))
     } else {
