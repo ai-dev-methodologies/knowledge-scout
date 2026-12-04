@@ -2,14 +2,16 @@
 //!
 //! Write order is what makes a crash safe: candidates, decisions and queue rows are appended before the channel rows
 //! that move the markers. A cycle killed in between lists the same articles again next time, and they are dropped
-//! as duplicates; it never skips past articles it did not record.
+//! as duplicates; it never skips past articles it did not record. A cycle killed between the candidates and the
+//! decisions or queue rows is completed by `recover` at the start of the next command.
 use super::calibrate;
-use super::clock::Ts;
+use super::clock::{format_ts, Ts};
+use super::digest::queue_effect;
 use super::novelty::Novelty;
 use super::provider::{ChannelRef, PollRequest, Provider, Stop};
 use super::schedule::{self, after_poll, plan, truncate_at_marker, PollOutcome};
 use super::select::{select, Incoming};
-use super::store::{append_jsonl, latest_by_id, Band, CalibrationRow, ChannelRow, Dir, FetchKind, Lock, PollRow, QueueRow, QueueState, State};
+use super::store::{append_jsonl, latest_by_id, Band, By, CalibrationRow, ChannelRow, Decision, DecisionRow, Dir, FetchKind, Lock, PollRow, QueueRow, QueueState, State};
 use crate::Result;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
@@ -100,6 +102,8 @@ pub struct PollReport {
     pub review: usize,
     pub rejected: usize,
     pub dropped: BTreeMap<String, u64>,
+    /// Decision and queue rows a killed run left out, written at the start of this cycle (see `recover`).
+    pub recovered: usize,
     pub queue_updates_from_fetch_events: usize,
     pub calibration: Option<CalibrationRow>,
     pub new_channels: Vec<String>,
@@ -141,6 +145,8 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
     let _lock = Lock::acquire(dir)?;
     let mut st = State::load(dir)?;
     let mut report = PollReport::default();
+    let rec = recover_and_write(dir, &mut st, now)?;
+    report.recovered = rec.decisions.len() + rec.queue.len();
 
     // what the collector reported since the last cycle, then calibration, then the channel table
     let ing = ingest_fetch_events(&st);
@@ -265,4 +271,47 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
     report.retirement_proposals = schedule::retirement_proposals(&st);
     report.new_topic_signals = schedule::new_topic_signals(&st, now);
     Ok(report)
+}
+
+/// What `recover` adds.
+#[derive(Debug, Clone, Default)]
+pub struct Recovered {
+    pub decisions: Vec<DecisionRow>,
+    pub queue: Vec<QueueRow>,
+}
+
+/// The rows a run killed between its appends left out, derived from what it did write; added to `st` and returned.
+///
+/// A cycle appends candidates, then decisions, then queue rows, and `ks discover decide` decisions, then queue rows.
+/// Killed in between, the candidate is already known (the next listing drops it as a duplicate) but its decision or
+/// queue row is missing. So: a candidate in the accept or reject band with no decision at all gets the auto decision
+/// its band stands for, and the queue row each final decision implies (as a person's decision would set it) is added
+/// where it is missing. The review band needs nothing: a review candidate without a decision is in the digest.
+/// A consistent directory recovers nothing.
+pub fn recover(st: &mut State, now: Ts) -> Recovered {
+    let mut out = Recovered::default();
+    let decided: HashSet<&str> = st.decisions.iter().map(|d| d.id.as_str()).collect();
+    for c in st.candidates.values().filter(|c| !decided.contains(c.id.as_str())) {
+        let decision = match c.band {
+            Band::Accept => Decision::Accept,
+            Band::Reject => Decision::Reject,
+            Band::Review => continue,
+        };
+        let reason = format!("{}; recorded later: the run that selected it stopped before writing this decision", c.reason);
+        out.decisions.push(DecisionRow { id: c.id.clone(), decision, by: By::Auto, reason, score: c.score.map(|s| s.s), digest_id: None, at: format_ts(now) });
+    }
+    st.decisions.extend(out.decisions.iter().cloned());
+    out.queue = st.final_decisions().into_iter().filter_map(|(id, d)| queue_effect(st, st.candidates.get(id)?, d.decision, now)).collect();
+    for q in &out.queue {
+        st.queue.insert(q.id.clone(), q.clone());
+    }
+    out
+}
+
+/// `recover`, with its rows appended (decisions first). Call it holding the directory lock.
+pub fn recover_and_write(dir: &Dir, st: &mut State, now: Ts) -> Result<Recovered> {
+    let rec = recover(st, now);
+    append_jsonl(&dir.decisions(), &rec.decisions)?;
+    append_jsonl(&dir.queue(), &rec.queue)?;
+    Ok(rec)
 }

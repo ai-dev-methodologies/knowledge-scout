@@ -127,6 +127,18 @@ fn load(dir: &Dir) -> Result<State> {
     Ok(st)
 }
 
+/// `load`, plus the rows a killed run left out (`cycle::recover`): written when the caller holds the directory lock,
+/// else only shown.
+fn load_recovered(dir: &Dir, now: Ts, lock: Option<&Lock>) -> Result<State> {
+    let mut st = load(dir)?;
+    let rec = if lock.is_some() { cycle::recover_and_write(dir, &mut st, now)? } else { cycle::recover(&mut st, now) };
+    if !rec.decisions.is_empty() || !rec.queue.is_empty() {
+        let what = if lock.is_some() { "written now" } else { "shown here; the next poll, review or decide writes them" };
+        eprintln!("ks discover: warning: {} decision and {} queue rows a killed run left out are {what}", rec.decisions.len(), rec.queue.len());
+    }
+    Ok(st)
+}
+
 pub fn run(cmd: DiscoverCmd) -> Result<ExitCode> {
     match cmd {
         DiscoverCmd::Init(d) => init(&d),
@@ -136,7 +148,7 @@ pub fn run(cmd: DiscoverCmd) -> Result<ExitCode> {
         DiscoverCmd::Decide { d, digest, reply, id, accept, reject, reason } => decide(&d, digest, reply, id, accept, reject, reason),
         DiscoverCmd::Queue { d, state, limit } => queue(&d, state, limit),
         DiscoverCmd::Stats(d) => {
-            print_json(&stats(&load(&d.dir())?));
+            print_json(&stats(&load_recovered(&d.dir(), d.now()?, None)?));
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -162,8 +174,8 @@ fn init(d: &DirArg) -> Result<ExitCode> {
 }
 
 fn plan(d: &DirArg) -> Result<ExitCode> {
-    let st = load(&d.dir())?;
     let now = d.now()?;
+    let st = load_recovered(&d.dir(), now, None)?;
     let kinds: HashSet<String> = st.config.providers.values().flat_map(|p| p.kinds.iter().cloned()).collect();
     let mut v = serde_json::to_value(schedule::plan(&st, now, &kinds))?;
     v["retirement_proposals"] = serde_json::to_value(schedule::retirement_proposals(&st))?;
@@ -242,9 +254,10 @@ fn clean(s: &str) -> String {
 
 fn review(d: &DirArg, format: Format) -> Result<ExitCode> {
     let dir = d.dir();
-    let _lock = Lock::acquire(&dir)?;
-    let st = load(&dir)?;
-    let dg = digest::build(&st, d.now()?);
+    let lock = Lock::acquire(&dir)?;
+    let now = d.now()?;
+    let st = load_recovered(&dir, now, Some(&lock))?;
+    let dg = digest::build(&st, now);
     // the same items as the last digest: it keeps its id and is not stored again
     if st.digests.last().is_none_or(|l| l.digest_id != dg.digest_id) && !dg.items.is_empty() {
         append_jsonl(&dir.digests(), std::slice::from_ref(&dg))?;
@@ -298,8 +311,8 @@ fn review(d: &DirArg, format: Format) -> Result<ExitCode> {
 fn decide(d: &DirArg, digest_id: Option<String>, reply: Option<String>, id: Option<String>, accept: bool, reject: bool, reason: Option<String>) -> Result<ExitCode> {
     let dir = d.dir();
     let now = d.now()?;
-    let _lock = Lock::acquire(&dir)?;
-    let st = load(&dir)?;
+    let lock = Lock::acquire(&dir)?;
+    let st = load_recovered(&dir, now, Some(&lock))?;
     let applied = match (digest_id, id) {
         (Some(did), None) => {
             let dg = st.digests.iter().rev().find(|x| x.digest_id == did).with_context(|| format!("no digest {did} in {}", dir.digests().display()))?;
@@ -329,7 +342,7 @@ fn decide(d: &DirArg, digest_id: Option<String>, reply: Option<String>, id: Opti
 }
 
 fn queue(d: &DirArg, state: QueueStateArg, limit: Option<usize>) -> Result<ExitCode> {
-    let st = load(&d.dir())?;
+    let st = load_recovered(&d.dir(), d.now()?, None)?;
     let want = match state {
         QueueStateArg::Pending => Some(QueueState::Pending),
         QueueStateArg::Fetched => Some(QueueState::Fetched),

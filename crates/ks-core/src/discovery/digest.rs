@@ -181,7 +181,7 @@ pub fn parse_reply(reply: &str, items: usize) -> Result<Vec<(usize, Answer)>> {
 
 /// The queue row a person's decision implies: an accept queues an article that is not queued (or was taken off),
 /// a reject takes a pending article off the queue.
-fn queue_effect(st: &State, c: &CandidateRow, decision: Decision, now: Ts) -> Option<QueueRow> {
+pub(crate) fn queue_effect(st: &State, c: &CandidateRow, decision: Decision, now: Ts) -> Option<QueueRow> {
     let q = st.queue.get(&c.id);
     match decision {
         Decision::Accept if q.is_none_or(|q| q.state == QueueState::Skipped) => {

@@ -272,6 +272,34 @@ fn review_decide_queue_and_stats() {
     assert!(s["precision"]["tau_hi"].as_f64().is_some());
 }
 
+/// A poll killed right after it appended its candidates leaves an accept-band candidate with no decision and no queue
+/// row (here the later files are removed to get that state). The next command does not lose it: `queue` lists it,
+/// and `review` (which holds the lock) writes the missing rows and shows the review candidate.
+#[test]
+fn a_poll_killed_after_its_candidates_loses_no_article() {
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    assert!(ks(&d, &["poll"], NOW).status.success());
+    for f in ["decisions.jsonl", "queue.jsonl", "polls.jsonl", "channels.jsonl"] {
+        fs::remove_file(d.join(f)).unwrap();
+    }
+    let q = json_out(&ks(&d, &["queue"], NOW));
+    assert_eq!(q["count"], 1, "{q}");
+    assert_eq!(q["items"][0]["url"], "https://blog.example.com/agent-memory-1");
+    assert!(!d.join("queue.jsonl").exists(), "queue only reads");
+
+    let o = ks(&d, &["review", "--format", "json"], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json_out(&o);
+    assert!(v["items"].as_array().unwrap().iter().any(|i| i["kind"] == "review" && i["title"] == "A vector database primer"), "{v}");
+    let q = rows(&d.join("queue.jsonl"));
+    assert_eq!((q.len(), q[0]["state"].as_str()), (1, Some("pending")), "{q:?}");
+    assert_eq!(rows(&d.join("decisions.jsonl")).len(), 2, "the accept and the reject, once each");
+    assert_eq!(rows(&d.join("queue.jsonl")).len(), 1, "written once");
+    assert!(ks(&d, &["review"], NOW).status.success());
+    assert_eq!(rows(&d.join("decisions.jsonl")).len(), 2, "a second command recovers nothing more");
+}
+
 #[test]
 fn exit_3_stops_that_provider_for_the_cycle_and_keeps_the_marker() {
     let t = Tmp::new();

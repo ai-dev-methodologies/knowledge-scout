@@ -960,6 +960,69 @@ fn a_poll_cycle_plans_polls_selects_and_writes_every_file() {
     assert_eq!((ch.polls, ch.new_items), (2, 3));
 }
 
+fn three_bands() -> ProviderSet {
+    let mut fake = FakeProvider { lists: BTreeMap::new(), seen: vec![] };
+    fake.lists.insert("ai-agents".into(), (vec![item("https://x.org/a1", "Agent memory and long-term memory for agents"), item("https://x.org/a2", "A vector database primer")], None));
+    fake.lists.insert("llm".into(), (vec![item("https://x.org/b1", "Baking bread at home")], None));
+    let mut providers = ProviderSet::default();
+    providers.add("fake", &["medium.tag"], Box::new(fake));
+    providers
+}
+
+/// A cycle killed after its candidates append (and, second case, after its decisions append) leaves exactly what it
+/// wrote so far: the seed channel rows, the candidates, maybe the decisions. Here the cycle runs whole and the files
+/// are cut back to that point. The next command must not lose the accepted article: it is queued, and the review
+/// article is in the digest.
+#[test]
+fn a_cycle_killed_between_its_appends_strands_no_candidate() {
+    for keep_decisions in [false, true] {
+        let t = Tmp::new();
+        let d = write_dir(&t, "");
+        let r = cycle::poll(&d, &mut three_bands(), &mut Unavailable("none".into()), now(), None).unwrap();
+        assert_eq!((r.accepted, r.review, r.rejected), (1, 1, 1));
+        let seeds: Vec<ChannelRow> = read_jsonl::<ChannelRow>(&d.channels(), &mut vec![]).unwrap().into_iter().filter(|c| c.polls == 0).collect();
+        std::fs::remove_file(d.channels()).unwrap();
+        append_jsonl(&d.channels(), &seeds).unwrap();
+        for p in [d.queue(), d.polls()] {
+            std::fs::remove_file(p).unwrap();
+        }
+        if !keep_decisions {
+            std::fs::remove_file(d.decisions()).unwrap();
+        }
+
+        cycle::poll(&d, &mut three_bands(), &mut Unavailable("none".into()), now() + HOUR, None).unwrap();
+        let st = State::load(&d).unwrap();
+        let a1 = candidate_id(&canonical_url("https://x.org/a1").unwrap());
+        let b1 = candidate_id(&canonical_url("https://x.org/b1").unwrap());
+        assert_eq!(st.queue.get(&a1).map(|q| q.state), Some(QueueState::Pending), "keep_decisions {keep_decisions}: the accepted article is queued");
+        assert_eq!(st.queue.len(), 1);
+        assert_eq!(st.final_decision(&a1).map(|x| x.decision), Some(Decision::Accept));
+        assert_eq!(st.final_decision(&b1).map(|x| x.decision), Some(Decision::Reject));
+        assert_eq!(st.decisions.len(), 2, "one decision each, none twice: {:?}", st.decisions);
+        let dg = digest::build(&st, now() + HOUR);
+        assert!(dg.items.iter().any(|i| i.kind == ItemKind::Review && i.title == "A vector database primer"), "{dg:?}");
+    }
+}
+
+/// The same recovery for a command that only reads (`ks discover queue`): it sees the article queued, and writes
+/// nothing.
+#[test]
+fn recovery_in_memory_shows_what_a_killed_cycle_left_out() {
+    let mut st = state();
+    let acc = stored(&mut st, "https://x.org/acc", "Accepted then killed", 0.8, Band::Accept);
+    let rev = stored(&mut st, "https://x.org/rev", "In review", 0.4, Band::Review);
+    let rec = cycle::recover(&mut st, now());
+    assert_eq!(rec.decisions.len(), 1);
+    assert_eq!((rec.decisions[0].id.as_str(), rec.decisions[0].decision, rec.decisions[0].by), (acc.as_str(), Decision::Accept, By::Auto));
+    assert_eq!(rec.queue.len(), 1);
+    assert_eq!((rec.queue[0].id.as_str(), rec.queue[0].state), (acc.as_str(), QueueState::Pending));
+    assert!((rec.queue[0].priority - 0.8).abs() < 1e-12);
+    assert!(st.queue.contains_key(&acc) && !st.queue.contains_key(&rev));
+    // a consistent state recovers nothing
+    let again = cycle::recover(&mut st, now());
+    assert!(again.decisions.is_empty() && again.queue.is_empty());
+}
+
 #[test]
 fn a_rate_limited_provider_is_not_polled_again_in_the_same_cycle() {
     let t = Tmp::new();
