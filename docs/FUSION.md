@@ -9,8 +9,9 @@ and the CPU. A local bge-m3 embedding is optional, and a switch decides per quer
 ## What it does
 
 1. **Index** (`ks fusion build`): the cards `ks search` would search become one Redis hash each, under the fusion key
-   prefix (default `ksf:`). "The cards `ks search` would search" means: of cards sharing an id the last one wins, and
-   cards with a `skip_reason` are left out. Each hash holds eight text fields of token codes (title, Korean title, keywords, summary, problems,
+   prefix (default `ksf:`). "The cards `ks search` would search" means the pool `ks index rebuild` serves (files that `ks card validate`
+   excludes are left out and listed under `excluded`; of files sharing a card id the first in sorted path order wins), and
+   of it the cards with a `skip_reason` are left out. Each hash holds eight text fields of token codes (title, Korean title, keywords, summary, problems,
    limits, long summary, aliases), the card's vocabulary terms, and one binary payload for the ranking step. The card's
    1,024-number vector is stored too if you have one (FLOAT16, not indexed). One token table stores the document frequency
    and an association row for every token. The RediSearch index is created after the hashes exist, and the build waits for

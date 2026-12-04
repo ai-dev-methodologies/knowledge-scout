@@ -63,23 +63,115 @@ fn model_json() -> String {
     .to_string()
 }
 
+/// A card that passes `ks card validate`, filed under `topic` (not written).
+fn valid_card(key: &str, topic: &str, title: &str, skip: Option<&str>) -> Card {
+    let mut c = Card::new(key);
+    c.title = Some(title.into());
+    c.topic = Some(topic.into());
+    c.tech_keywords = vec!["redis".into(), "cache".into(), "streams".into()];
+    c.problems = vec!["캐시 무효화".into(), "응답 지연".into()];
+    c.summary = vec![format!("{title} 요약 첫째 줄입니다."), "둘째 줄 요약입니다 열 자 이상.".into(), "셋째 줄 요약입니다 열 자 이상.".into()];
+    c.evidence_type = Some("tutorial".into());
+    c.limits = "한계 설명 한 줄입니다 열 자 이상.".into();
+    c.skip_reason = skip.map(str::to_string);
+    c
+}
+
+/// Write `c` where `ks card import` would: `<data>/cards/<topic>/<id>.md`.
+fn file_card(data: &Path, topic: &str, c: &Card) -> PathBuf {
+    let dir = data.join("cards").join(topic);
+    fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(format!("{}.md", c.id));
+    fs::write(&p, c.render()).unwrap();
+    p
+}
+
 fn data_dir(root: &Path) -> PathBuf {
     let data = root.join("data");
     fs::create_dir_all(data.join("cards/t")).unwrap();
     fs::create_dir_all(data.join("vocab")).unwrap();
     fs::write(data.join("vocab/terms.json"), r#"{"version":1,"terms":[{"term":"redis","facet":"entity","aliases":[]}]}"#).unwrap();
-    let write = |key: &str, title: &str, skip: Option<&str>| {
-        let mut c = Card::new(key);
-        c.title = Some(title.into());
-        c.tech_keywords = vec!["redis".into()];
-        c.summary = vec![format!("{title} 요약")];
-        c.skip_reason = skip.map(str::to_string);
-        fs::write(data.join("cards/t").join(format!("{}.md", c.id)), c.render()).unwrap();
-    };
-    write("https://example.com/a", "Redis caching", None);
-    write("https://example.com/b", "Redis streams", None);
-    write("https://example.com/c", "Redis skipped", Some("not an article"));
+    file_card(&data, "t", &valid_card("https://example.com/a", "t", "Redis caching", None));
+    file_card(&data, "t", &valid_card("https://example.com/b", "t", "Redis streams", None));
+    file_card(&data, "t", &valid_card("https://example.com/c", "t", "Redis skipped", Some("not_an_article")));
     data
+}
+
+/// Every key under a fusion test prefix, and its index, removed.
+fn drop_prefix(url: &str, prefix: &str) {
+    let mut con = redis::Client::open(url).unwrap().get_connection().unwrap();
+    let _: redis::RedisResult<()> = redis::cmd("FT.DROPINDEX").arg(format!("{prefix}idx")).query(&mut con);
+    let keys: Vec<String> = redis::cmd("KEYS").arg(format!("{prefix}*")).query(&mut con).unwrap();
+    if !keys.is_empty() {
+        let _: () = redis::cmd("DEL").arg(keys).query(&mut con).unwrap();
+    }
+}
+
+/// Removes the test prefix and the scratch directory also when an assertion fails.
+struct Cleanup(String, String, PathBuf);
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        drop_prefix(&self.0, &self.1);
+        let _ = fs::remove_dir_all(&self.2);
+    }
+}
+
+#[test]
+fn build_indexes_the_pool_ks_index_rebuild_serves() {
+    let Some(url) = ks_core::testkit::test_redis_url() else { return };
+    let root = std::env::temp_dir().join(format!("ks-fusion-cli-pool-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let data = data_dir(&root);
+    fs::write(root.join("model.json"), model_json()).unwrap();
+    let prefix = format!("ksf-test-cli-pool-{}:", std::process::id());
+    let _cleanup = Cleanup(url.clone(), prefix.clone(), root.clone());
+    let env = [("KS_REDIS_URL", url.as_str())];
+    let build = || ks(&["fusion", "build", "--data", data.to_str().unwrap(), "--model", root.join("model.json").to_str().unwrap(), "--prefix", &prefix], &env, None);
+    let ids = || -> Vec<String> {
+        let o = ks(&["fusion", "batch", "--prefix", &prefix, "--switch", "off"], &env, Some(&format!("{}\n", json!({"qid": "q", "query": "redis"}))));
+        assert!(o.status.success(), "{}", err(&o));
+        let row: Value = serde_json::from_str(String::from_utf8_lossy(&o.stdout).lines().next().unwrap()).unwrap();
+        let mut v: Vec<String> = row["ids"].as_array().unwrap_or_else(|| panic!("{row}")).iter().map(|x| x.as_str().unwrap().to_string()).collect();
+        v.sort();
+        v
+    };
+    let id = |key: &str| ks_core::card::card_id(key);
+
+    // a card that breaks an L1 rule, and a second copy of card a under a later topic directory. The copy is not
+    // eligible, so a build that let the last copy win would drop card a from the index.
+    let mut short = valid_card("https://example.com/d", "t", "Redis short limits", None);
+    short.limits = "짧음".into();
+    file_card(&data, "t", &short);
+    file_card(&data, "u", &valid_card("https://example.com/a", "u", "Redis caching copy", Some("not_an_article")));
+    let o = build();
+    assert!(o.status.success(), "{}", err(&o));
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((r["cards"].clone(), r["skipped_not_eligible"].clone(), r["duplicate_ids_dropped"].clone()), (json!(2), json!(1), json!(1)), "{r}");
+    let mut want = vec![id("https://example.com/a"), id("https://example.com/b")];
+    want.sort();
+    assert_eq!(ids(), want, "the first copy of a is indexed; the invalid card is not");
+    let kinds = |r: &Value| -> Vec<(String, String)> {
+        let mut k: Vec<(String, String)> = r["excluded"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no excluded list: {r}"))
+            .iter()
+            .map(|e| (Path::new(e["path"].as_str().unwrap()).strip_prefix(data.join("cards")).unwrap().display().to_string(), e["kind"].as_str().unwrap().to_string()))
+            .collect();
+        k.sort();
+        k
+    };
+    assert_eq!(kinds(&r), vec![(format!("t/{}.md", id("https://example.com/d")), "invalid".to_string()), (format!("u/{}.md", id("https://example.com/a")), "duplicate".to_string())]);
+
+    // one file that is not a card (a half-written one) is excluded and reported; it does not stop the build
+    fs::write(data.join("cards/t/half-written.md"), "---\nid: 0123").unwrap();
+    let o = build();
+    assert!(o.status.success(), "{}", err(&o));
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(r["cards"], json!(2), "{r}");
+    assert!(kinds(&r).contains(&("t/half-written.md".to_string(), "unparsable".to_string())), "{r}");
+    assert!(err(&o).contains("3 card files excluded"), "a summary warning: {}", err(&o));
+    assert_eq!(ids(), want);
 }
 
 #[test]
@@ -150,11 +242,6 @@ fn build_skips_ineligible_cards_and_batch_answers_every_line() {
     let o = ks(&["fusion", "search", "--query", "redis", "--prefix", &prefix, "--data", data.to_str().unwrap()], &env, None);
     assert!(err(&o).contains("other card files"), "{}", err(&o));
     // clean up the test prefix
-    let mut con = redis::Client::open(url.as_str()).unwrap().get_connection().unwrap();
-    let _: redis::RedisResult<()> = redis::cmd("FT.DROPINDEX").arg(format!("{prefix}idx")).query(&mut con);
-    let keys: Vec<String> = redis::cmd("KEYS").arg(format!("{prefix}*")).query(&mut con).unwrap();
-    if !keys.is_empty() {
-        let _: () = redis::cmd("DEL").arg(keys).query(&mut con).unwrap();
-    }
+    drop_prefix(&url, &prefix);
     let _ = fs::remove_dir_all(&root);
 }
