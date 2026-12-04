@@ -76,7 +76,8 @@ With `--baseline`:
 
 - a macro metric (recall@k, MRR, nDCG@10) that is lower than in the baseline by more than `--tolerance` is a **regression**: exit 1;
 - every query whose score is lower than in the baseline, by any amount, is listed with the metrics that fell and the labeled cards that moved down. The list is printed whether or not the run fails;
-- a baseline that was made for another engine, another `k`, or **another golden file** is refused (exit 2), not compared. Changing a query or a label changes the golden file's digest, so the baseline must be regenerated in the same change.
+- a baseline that was made for another engine, another `k`, or **another golden file** is refused (exit 2), not compared. Changing a query or a label changes the golden file's digest, so the baseline must be regenerated in the same change;
+- a baseline that lacks one of the three macro metrics, or holds a value that is not a finite number, is refused too (exit 2): a metric it does not hold could fall without failing the run.
 
 Exit codes: 0 passed, 1 regression, 2 unusable input or error. With `--format json` or `markdown`, stdout carries only the report,
 so `ks eval --format json > baseline.json` makes a baseline; the comparison is printed to stderr.
