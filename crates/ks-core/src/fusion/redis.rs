@@ -15,7 +15,7 @@
 //! in process. After every search the meta is read again (one HMGET): a changed build id or an incomplete index drops the
 //! result with an error, as `ks search` does for its index.
 //! A build writes only to an empty prefix or over a fusion index (<P>m says so) with no key of plain ks under it
-//! (<P>meta, <P>meta-next, <P>builds, <P>apply, <P>rebuild-lock, <P>doc:*, <P>card:*, <P>auth:*) and no key of a shape the build does not write itself
+//! (<P>meta, <P>meta-next, <P>meta-next:*, <P>builds, <P>apply, <P>rebuild-lock, <P>doc:*, <P>card:*, <P>auth:*) and no key of a shape the build does not write itself
 //! (it writes only <P>m, <P>t, <P>c:<n>); everything it needs is read and checked before the old index is deleted.
 //! A build that fails while writing leaves an incomplete index (complete = 0) that searches refuse: run the build again.
 //! Ceiling: a rebuild is not locked against a concurrent rebuild of the same prefix (one operator, one build).
@@ -65,7 +65,7 @@ pub fn check_prefix_with(p: &str, ks_prefix: Option<&str>) -> Result<()> {
 pub enum KeyKind {
     /// a key a fusion build writes: <p>m, <p>t, <p>c:<card ordinal>
     Fusion,
-    /// a key plain ks writes: <p>meta, <p>meta-next, <p>builds, <p>apply, <p>rebuild-lock, <p>doc:*, <p>card:* (the 0.3.0 layout), <p>auth:*
+    /// a key plain ks writes: <p>meta, <p>meta-next, <p>meta-next:*, <p>builds, <p>apply, <p>rebuild-lock, <p>doc:*, <p>card:* (the 0.3.0 layout), <p>auth:*
     Ks,
     /// anything else
     Foreign,
@@ -78,7 +78,7 @@ pub fn classify(prefix: &str, key: &str) -> KeyKind {
     if rest == "m" || rest == "t" || rest.strip_prefix("c:").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
         return KeyKind::Fusion;
     }
-    if ["meta", "meta-next", "builds", "apply", "rebuild-lock"].contains(&rest) || ["doc:", "card:", "auth:"].iter().any(|p| rest.starts_with(p)) {
+    if ["meta", "meta-next", "builds", "apply", "rebuild-lock"].contains(&rest) || ["doc:", "card:", "auth:", "meta-next:"].iter().any(|p| rest.starts_with(p)) {
         return KeyKind::Ks;
     }
     KeyKind::Foreign
@@ -582,9 +582,17 @@ mod tests {
         for k in ["ksf-team:m", "ksf-team:t", "ksf-team:c:0", "ksf-team:c:5606"] {
             assert_eq!(classify(p, k), KeyKind::Fusion, "{k}");
         }
-        for k in
-            ["ksf-team:meta", "ksf-team:apply", "ksf-team:card:ab", "ksf-team:auth:key:x", "ksf-team:rebuild-lock", "ksf-team:meta-next", "ksf-team:builds", "ksf-team:doc:v2:1-ab:0123456789abcdef"]
-        {
+        for k in [
+            "ksf-team:meta",
+            "ksf-team:apply",
+            "ksf-team:card:ab",
+            "ksf-team:auth:key:x",
+            "ksf-team:rebuild-lock",
+            "ksf-team:meta-next",
+            "ksf-team:meta-next:v2:1-ab",
+            "ksf-team:builds",
+            "ksf-team:doc:v2:1-ab:0123456789abcdef",
+        ] {
             assert_eq!(classify(p, k), KeyKind::Ks, "{k}");
         }
         for k in ["ksf-team:session:1", "ksf-team:c:", "ksf-team:c:1x", "ksf-team:m2", "ksf-team:tt", "ksf-team:idx"] {

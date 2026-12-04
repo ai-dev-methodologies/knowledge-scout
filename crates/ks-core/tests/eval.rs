@@ -288,6 +288,30 @@ fn reports_of_different_runs_cannot_be_compared() {
     assert!(compare(&good(), &good(), 1.5).is_err());
 }
 
+#[test]
+fn a_baseline_that_would_gate_nothing_is_refused() {
+    // no macro metrics at all: nothing would be compared, so every run would pass
+    let mut empty = good();
+    empty.macro_avg.clear();
+    let e = compare(&empty, &good(), 0.0).unwrap_err().to_string();
+    assert!(e.contains("macro") && e.contains("recall@10") && e.contains("mrr") && e.contains("ndcg@10"), "{e}");
+    // one metric missing: that metric would never be gated
+    let mut missing = good();
+    missing.macro_avg.remove("ndcg@10");
+    let e = compare(&missing, &good(), 0.0).unwrap_err().to_string();
+    assert!(e.contains("ndcg@10"), "{e}");
+    // NaN or an infinity compares false with everything, so a fall would never be seen
+    for bad in [f64::NAN, f64::NEG_INFINITY] {
+        let mut b = good();
+        b.macro_avg.insert("mrr".into(), bad);
+        let e = compare(&b, &good(), 0.0).unwrap_err().to_string();
+        assert!(e.contains("mrr") && e.contains("not a finite number"), "{e}");
+        let mut c = good();
+        c.macro_avg.insert("mrr".into(), bad);
+        assert!(compare(&good(), &c, 0.0).is_err(), "a run scored {bad} is not a pass");
+    }
+}
+
 // ---- text ----
 
 #[test]

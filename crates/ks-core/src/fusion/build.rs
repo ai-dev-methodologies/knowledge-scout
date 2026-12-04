@@ -174,27 +174,6 @@ pub struct BuiltIndex {
     assoc: Assoc,
 }
 
-/// The cards ks search would search: of cards sharing an id the last one wins (index.rs rebuild), and only eligible
-/// cards (`skip_reason` empty, ks's `@eligible:{1}`) are kept, in the order of the kept occurrences.
-/// Returns (kept, skipped as not eligible, dropped as duplicates).
-pub fn eligible_last_wins<T>(items: Vec<T>, id: impl Fn(&T) -> &str, eligible: impl Fn(&T) -> bool) -> (Vec<T>, usize, usize) {
-    let mut last: HashMap<String, usize> = HashMap::new();
-    for (i, x) in items.iter().enumerate() {
-        last.insert(id(x).to_string(), i);
-    }
-    let (mut kept, mut skipped, mut dups) = (vec![], 0, 0);
-    for (i, x) in items.into_iter().enumerate() {
-        if last[id(&x)] != i {
-            dups += 1;
-        } else if !eligible(&x) {
-            skipped += 1;
-        } else {
-            kept.push(x);
-        }
-    }
-    (kept, skipped, dups)
-}
-
 pub fn build_index(cards: Vec<CardInput>, l: &Linker) -> Result<BuiltIndex> {
     let n = cards.len();
     let docs: Vec<Doc> = cards.iter().map(|c| card_doc(c, l)).collect();
@@ -343,19 +322,5 @@ impl BuiltIndex {
         rows.sort();
         let table: String = rows.iter().map(|(c, r)| format!("{c}\t{r}\n")).collect();
         serde_json::json!({"cards": self.n, "avg": self.avg.to_vec(), "tokens": rows.len(), "token_table_sha256": hex::encode(Sha256::digest(table.as_bytes())), "card_digests": cards})
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_eligible_cards_are_kept_and_the_last_duplicate_wins() {
-        let items = vec![("a", true, 1), ("b", true, 2), ("a", true, 3), ("c", false, 4), ("d", true, 5), ("c", true, 6), ("b", false, 7)];
-        let (kept, skipped, dups) = eligible_last_wins(items, |x| x.0, |x| x.1);
-        // last occurrences: a@3, d@5, c@6, b@7 (b's last is not eligible, so b is gone; ks counts it as a card, not eligible)
-        assert_eq!(kept, vec![("a", true, 3), ("d", true, 5), ("c", true, 6)]);
-        assert_eq!((skipped, dups), (1, 3));
     }
 }

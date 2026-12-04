@@ -301,7 +301,8 @@ impl Comparison {
 const EPS: f64 = 1e-9;
 
 /// Compare a run with the baseline. Only macro recall@k, MRR and nDCG@10 decide (a fall of more than `tolerance`, in
-/// absolute score); latency never does. Reports of different runs (engine, k, golden file) are refused rather than compared.
+/// absolute score); latency never does. Reports of different runs (engine, k, golden file) are refused rather than compared, and
+/// so is a baseline that lacks one of the three macro metrics or holds a value that is not a finite number.
 pub fn compare(baseline: &Report, current: &Report, tolerance: f64) -> Result<Comparison> {
     if !(0.0..=1.0).contains(&tolerance) {
         return Err(Error::msg("the tolerance must be a number from 0 to 1"));
@@ -320,6 +321,17 @@ pub fn compare(baseline: &Report, current: &Report, tolerance: f64) -> Result<Co
     }
     if baseline.queries.len() != current.queries.len() || baseline.queries.iter().zip(&current.queries).any(|(b, c)| b.qid != c.qid) {
         return Err(Error::msg("the baseline lists other queries than this run; regenerate the baseline (see docs/eval.md)"));
+    }
+    // the gate is only as wide as the baseline's metric set: a missing metric is never compared, and NaN or an infinity
+    // compares false with everything, so either would let any fall pass
+    let missing: Vec<String> = [recall_name(baseline.k), "mrr".to_string(), ndcg_name()].into_iter().filter(|m| !baseline.macro_avg.contains_key(m)).collect();
+    if !missing.is_empty() {
+        return Err(Error::msg(format!("the baseline has no macro {}, so those metrics would not be gated; regenerate the baseline (see docs/eval.md)", missing.join(", "))));
+    }
+    for (whose, r) in [("the baseline's", baseline), ("this run's", current)] {
+        if let Some((m, v)) = r.macro_avg.iter().find(|(_, v)| !v.is_finite()) {
+            return Err(Error::msg(format!("{whose} macro {m} is {v}, not a finite number, so it cannot be compared")));
+        }
     }
     let change = |metric: &String, b: f64, c: f64| MetricChange { metric: metric.clone(), baseline: b, current: c };
     let mut macro_changes = vec![];

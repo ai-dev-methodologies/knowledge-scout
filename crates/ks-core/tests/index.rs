@@ -680,7 +680,7 @@ fn a_rebuild_that_fails_before_the_switch_keeps_the_old_index_serving() {
         assert_eq!(idx.search_checked(&checked, &v, &qs, 40).unwrap().into_iter().map(|r| r.into_result()).collect::<Vec<_>>(), before, "{refused}: the old index no longer serves the same results");
         let mut con = env.raw();
         assert_eq!(key_count(&mut con, &format!("{}doc:*", env.prefix)), 3, "{refused}: documents of the failed build were left behind");
-        assert_eq!(key_count(&mut con, &format!("{}meta-next", env.prefix)), 0, "{refused}: the staged meta was left behind");
+        assert_eq!(key_count(&mut con, &format!("{}meta-next*", env.prefix)), 0, "{refused}: the staged meta was left behind");
         let builds: Vec<String> = redis::cmd("SMEMBERS").arg(format!("{}builds", env.prefix)).query(&mut con).unwrap();
         assert_eq!(builds, vec![meta["index"].clone()], "{refused}: the failed build is still registered");
     }

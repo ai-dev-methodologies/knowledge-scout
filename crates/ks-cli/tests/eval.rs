@@ -189,6 +189,38 @@ fn a_baseline_from_another_golden_file_is_refused_not_compared() {
 }
 
 #[test]
+fn a_baseline_that_would_gate_nothing_is_refused_with_exit_2() {
+    // the review's case: no macro metrics, every per-query score raised to 1.0; it used to print "no regression"
+    let mut r = report(&[]);
+    r["macro"] = json!({});
+    for q in r["queries"].as_array_mut().unwrap() {
+        for v in q["metrics"].as_object_mut().unwrap().values_mut() {
+            *v = json!(1.0);
+        }
+    }
+    let dir = tmp("gate-nothing");
+    let p = dir.join("baseline.json");
+    fs::write(&p, serde_json::to_string_pretty(&r).unwrap()).unwrap();
+    let o = eval(&["--baseline", s(&p), "--tolerance", "0"]);
+    assert_eq!(o.status.code(), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("macro") && err(&o).contains("recall@10"), "{}", err(&o));
+    assert!(!out(&o).contains("no regression"), "{}", out(&o));
+    // one metric missing
+    let mut r = report(&[]);
+    r["macro"].as_object_mut().unwrap().remove("mrr");
+    fs::write(&p, serde_json::to_string_pretty(&r).unwrap()).unwrap();
+    let o = eval(&["--baseline", s(&p)]);
+    assert_eq!(o.status.code(), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("mrr"), "{}", err(&o));
+    // an empty golden set scores nothing, so it is refused before any search
+    let g = dir.join("empty.json");
+    fs::write(&g, "[]").unwrap();
+    let o = ks(&["eval", "--golden", s(&g), "--data", s(pool()), "--backend", "file", "--baseline", s(baseline())], &[]);
+    assert_eq!(o.status.code(), Some(2), "{}{}", out(&o), err(&o));
+    assert!(err(&o).contains("no queries"), "{}", err(&o));
+}
+
+#[test]
 fn bad_input_is_an_error_not_a_score() {
     let dir = tmp("bad");
     let g = dir.join("queries.json");

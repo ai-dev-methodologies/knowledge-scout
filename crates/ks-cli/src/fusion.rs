@@ -1,16 +1,16 @@
 //! `ks fusion build|search|batch`: the fusion ranker (Redis + CPU, switchable CPU embedding) on its own key prefix.
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
-use ks_core::card::Card;
-use ks_core::collect::{check_query_limits, md_paths, Query};
+use ks_core::collect::{check_query_limits, Query};
 use ks_core::fusion::analyzer::Linker;
-use ks_core::fusion::build::{build_index, eligible_last_wins, CardInput};
+use ks_core::fusion::build::{build_index, CardInput};
 use ks_core::fusion::embed::{CacheEmbedder, Embedder, HttpEmbedder, NoEmbedder};
 use ks_core::fusion::model::{Model, DIM};
 use ks_core::fusion::payload::{f16_to_f32, vector_ok};
 use ks_core::fusion::redis::{check_prefix_with, check_target, connect, embed_cards, write_index, BuildSources, IndexState, Searcher, DEFAULT_PREFIX};
 use ks_core::fusion::switch::{Mode, Switch, SystemClock};
 use ks_core::index::{cards_fingerprint, env_url_and_prefix};
+use ks_core::pool::{load_pool, ExcludedKind};
 use ks_core::vocab::Vocab;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -199,21 +199,21 @@ fn build(a: BuildArgs) -> Result<ExitCode> {
     let model = Model::load(&a.model)?;
     let cards_dir = a.data.join("cards");
     let cards_fp = cards_fingerprint(&cards_dir)?;
-    let mut parsed = vec![];
-    for p in md_paths(&cards_dir)? {
-        let src = std::fs::read_to_string(&p).with_context(|| format!("{}: cannot read", p.display()))?;
-        let card = Card::parse(&src).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
-        let topic = p.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str()).unwrap_or("").to_string();
-        parsed.push((card, topic));
+    // what ks search searches: the pool `ks index rebuild` serves (validated, first file of an id wins), and of it the
+    // cards without a skip_reason (ks's `@eligible:{1}`)
+    let pool = load_pool(&cards_dir)?;
+    if !pool.excluded.is_empty() {
+        eprintln!("ks fusion build: warning: {}, listed under \"excluded\"; they are not indexed", crate::excluded_summary(&pool));
     }
-    let read = parsed.len();
-    // what ks search searches: the last card of an id wins, cards with a skip_reason are not eligible
-    let (parsed, skipped, duplicates) = eligible_last_wins(parsed, |x| x.0.id.as_str(), |x| x.0.skip_reason.is_none());
+    let duplicates = pool.excluded.iter().filter(|e| e.kind == ExcludedKind::Duplicate).count();
+    let skipped = pool.cards.iter().filter(|c| c.skip_reason.is_some()).count();
     let mut cards = vec![];
-    for (card, topic) in parsed {
+    for card in pool.cards.iter().filter(|c| c.skip_reason.is_none()) {
+        // a served card sits at <topic>/<id>.md (pool::location_errors), so its topic is its directory
+        let topic = card.topic.as_deref().unwrap_or_default();
         let long = match &a.long_dir {
             Some(d) => {
-                let f = d.join(&topic).join(&card.id).join("summary.ko.md");
+                let f = d.join(topic).join(&card.id).join("summary.ko.md");
                 if f.exists() {
                     Some(std::fs::read_to_string(&f).with_context(|| format!("{}: cannot read", f.display()))?)
                 } else {
@@ -222,7 +222,7 @@ fn build(a: BuildArgs) -> Result<ExitCode> {
             }
             None => None,
         };
-        cards.push(CardInput::from_card(&card, &vocab, long));
+        cards.push(CardInput::from_card(card, &vocab, long));
     }
     let linker = Linker::new(&vocab, aliases.as_ref());
     let idx = build_index(cards, &linker)?;
@@ -273,9 +273,10 @@ fn build(a: BuildArgs) -> Result<ExitCode> {
     };
     let r = write_index(&mut con, &a.prefix, &idx, &src)?;
     let mut v = serde_json::to_value(&r)?;
-    v["cards_read"] = json!(read);
+    v["cards_read"] = json!(pool.files());
     v["skipped_not_eligible"] = json!(skipped);
     v["duplicate_ids_dropped"] = json!(duplicates);
+    v["excluded"] = json!(crate::excluded_json(&pool));
     v["vectors_refused"] = json!(refused);
     crate::print_json(&v);
     Ok(ExitCode::SUCCESS)
