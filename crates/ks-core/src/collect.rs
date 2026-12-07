@@ -145,6 +145,21 @@ fn phrase_terms(words: &[&str], vocab: &Vocab) -> Vec<String> {
 pub struct QueryTerms {
     pub text_terms: Vec<String>,
     pub canon: Vec<String>,
+    /// Explicit `terms` only (empty for a query text): for each text term, the concept it asks for. Concept `i` below
+    /// `canon.len()` is `canon[i]` (with every given term that resolves to it); a term the vocabulary does not resolve is
+    /// a concept of its own, numbered from `canon.len()` up.
+    pub concept_of: Vec<usize>,
+}
+
+impl QueryTerms {
+    /// How many distinct concepts explicit `terms` ask for; 0 for a query text.
+    pub fn concepts(&self) -> usize {
+        if self.concept_of.is_empty() {
+            0
+        } else {
+            self.canon.len() + self.concept_of.iter().filter(|&&c| c >= self.canon.len()).count()
+        }
+    }
 }
 
 /// Explicit `terms` are used as given (trimmed, lowercased), each resolved whole. Without them the query text is split
@@ -155,13 +170,24 @@ pub fn query_terms(q: &Query, vocab: &Vocab) -> QueryTerms {
         Some(ts) => {
             let raw: Vec<String> = ts.iter().map(|t| js_trim(t).to_lowercase()).filter(|t| !t.is_empty()).collect();
             let canon = uniq(raw.iter().filter_map(|t| vocab.resolve(t).map(|r| r.term)));
-            QueryTerms { text_terms: uniq(raw), canon }
+            let text_terms = uniq(raw);
+            let mut own = canon.len();
+            let concept_of = text_terms
+                .iter()
+                .map(|t| {
+                    vocab.resolve(t).and_then(|r| canon.iter().position(|c| *c == r.term)).unwrap_or_else(|| {
+                        own += 1;
+                        own - 1
+                    })
+                })
+                .collect();
+            QueryTerms { text_terms, canon, concept_of }
         }
         None => {
             let lower = q.query.to_lowercase();
             let words: Vec<&str> = NON_WORD.split(&lower).filter(|w| !w.is_empty()).map(|w| strip_josa(w, vocab)).collect();
             let text_terms = uniq(words.iter().filter(|w| js_len(w) >= 2).map(|w| w.to_string()));
-            QueryTerms { text_terms, canon: uniq(phrase_terms(&words, vocab)) }
+            QueryTerms { text_terms, canon: uniq(phrase_terms(&words, vocab)), concept_of: vec![] }
         }
     }
 }
@@ -242,6 +268,8 @@ struct Ranked<'e, 'a> {
     hits: Vec<String>,
     score: f64,
     rarest: usize,
+    /// The share of the asked concepts the card matched (explicit `terms`), else 1.
+    coord: f64,
 }
 
 /// BM25's term-frequency saturation: the second occurrence of a word adds less than the first, the tenth almost nothing.
@@ -263,6 +291,12 @@ fn idf(n: usize, df: usize) -> f64 {
 ///   `entries` whose text contains `w`; every card that contains `w` is in `entries` (see below), so it is the count
 ///   over the whole pool on every backend.
 ///
+/// With explicit `terms` the sum is multiplied by the share of the asked concepts the card matched (`concept_of`; a
+/// concept is matched by its term or by any given term the card spells): a given term is both a canonical term and a
+/// text term, so a card that carries a term and also spells it counts it twice, and without this one term matched twice
+/// would outrank three distinct terms matched once. A query text is not coordinated (its words include ones that are not
+/// asked concepts).
+///
 /// So a card whose title spells the query outranks one that only shares a vocabulary term, and a rare word outweighs
 /// several common ones. Ties: more matched terms, more text hits, rarest matched term (lowest `df`) asc, card_key asc
 /// (UTF-16 order). Truncate to `limit` after ranking. Entries that match nothing are dropped, so `entries` may be any
@@ -271,19 +305,32 @@ pub fn rank_entries(entries: &[&Entry], terms: &QueryTerms, n: usize, limit: usi
     let mut ranked: Vec<Ranked> = vec![];
     let mut df_text = vec![0usize; terms.text_terms.len()];
     for &e in entries {
-        let matched: Vec<String> = terms.canon.iter().filter(|t| e.terms.contains(*t)).cloned().collect();
+        let mut asked = vec![false; terms.concepts()];
+        let mut matched = vec![];
+        for (i, t) in terms.canon.iter().enumerate() {
+            if e.terms.contains(t) {
+                matched.push(t.clone());
+                if let Some(a) = asked.get_mut(i) {
+                    *a = true;
+                }
+            }
+        }
         let mut hits = vec![];
         for (i, t) in terms.text_terms.iter().enumerate() {
             if e.text.contains(t.as_str()) {
                 df_text[i] += 1;
                 hits.push(t.clone());
+                if let Some(&c) = terms.concept_of.get(i) {
+                    asked[c] = true;
+                }
             }
         }
         if matched.is_empty() && hits.is_empty() {
             continue;
         }
         let rarest = matched.iter().map(|t| df(t)).min().unwrap_or(usize::MAX);
-        ranked.push(Ranked { e, matched, hits, score: 0.0, rarest });
+        let coord = if asked.is_empty() { 1.0 } else { asked.iter().filter(|&&a| a).count() as f64 / asked.len() as f64 };
+        ranked.push(Ranked { e, matched, hits, score: 0.0, rarest, coord });
     }
     let text_idf: HashMap<&str, f64> = terms.text_terms.iter().zip(&df_text).map(|(t, &d)| (t.as_str(), idf(n, d))).collect();
     for r in &mut ranked {
@@ -296,7 +343,7 @@ pub fn rank_entries(entries: &[&Entry], terms: &QueryTerms, n: usize, limit: usi
                 text_idf[w.as_str()] * tf * (K1 + 1.0) / (tf + K1)
             })
             .sum();
-        r.score = term_part + text_part;
+        r.score = (term_part + text_part) * r.coord;
     }
     ranked.sort_by(|x, y| {
         y.score

@@ -72,9 +72,7 @@ fn output_shape_and_scope_count() {
     // Field order is part of the output contract (same as the node collector).
     let s = serde_json::to_string(&res[0]).unwrap();
     assert!(
-        s.starts_with(
-            r#"{"qid":"Q1","scope":{"l1_cards":7},"candidates":[{"card_key":"k-f","path":"p/f.md","title":"Redis Stack in practice","matched_terms":[],"text_hits":["redis stack"],"rank":1},"#
-        ),
+        s.starts_with(r#"{"qid":"Q1","scope":{"l1_cards":7},"candidates":[{"card_key":"k-a","path":"p/a.md","title":"Session store notes","matched_terms":["redis","ttl"],"text_hits":[],"rank":1},"#),
         "{s}"
     );
 }
@@ -92,10 +90,12 @@ fn scope_counts_only_cards_without_skip_reason() {
 fn q1_ranking_by_score_then_matched_then_hits_then_key() {
     // n = 7. idf: term redis (df 2) 1.163, term ttl (df 4) 0.575; text "redis stack" (df 1) 1.674, text "ttl" (df 2) 1.163.
     // A hit's tf saturates as tf * 2.2 / (tf + 1.2); a title occurrence adds 0.5 to tf.
-    // f: "redis stack" in the title (tf 1.5) 2.046 | g: ttl term + "ttl" in the title 1.996 | a: both terms 1.738 |
-    // b: redis term 1.163 = e: "ttl" in the limits 1.163 (tie -> more matched terms) | c,d: ttl term 0.575 (tie -> key)
+    // Sums: f: "redis stack" in the title (tf 1.5) 2.046 | g: ttl term + "ttl" in the title 1.996 | a: both terms 1.738 |
+    // b: redis term 1.163 | e: "ttl" in the limits 1.163 | c,d: ttl term 0.575.
+    // Q1 gives terms, so each sum is multiplied by the share of its 2 concepts ("Redis Stack" is redis) the card matched:
+    // a 1.738 (both) > f 1.023 > g 0.998 > b 0.582 = e 0.582 (tie -> more matched terms) > c,d 0.288 (tie -> key)
     let q = &run(40)[0];
-    assert_eq!(keys(q), ["k-f", "k-g", "k-a", "k-b", "k-e", "k-c", "k-d"]);
+    assert_eq!(keys(q), ["k-a", "k-f", "k-g", "k-b", "k-e", "k-c", "k-d"]);
     assert_eq!(q.candidates.iter().map(|c| c.rank).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7]);
 }
 
@@ -160,7 +160,7 @@ fn tokenizer_splits_on_non_letter_non_digit_unicode_and_counts_utf16_length() {
 #[test]
 fn limit_truncates_after_ranking() {
     let q = &run(2)[0];
-    assert_eq!(keys(q), ["k-f", "k-g"]);
+    assert_eq!(keys(q), ["k-a", "k-f"]);
     assert_eq!(q.scope.l1_cards, 7);
     assert_eq!(run(40)[0].candidates.len(), 7);
 }
@@ -356,4 +356,50 @@ fn a_korean_query_with_particles_finds_the_card_by_its_stems() {
     assert_eq!(keys(&res[0])[0], "k-r");
     assert_eq!(res[0].candidates[0].matched_terms, ["redis"]);
     assert_eq!(res[0].candidates[0].text_hits, ["redis", "메모리", "방법"]);
+}
+
+// ---------- explicit terms: a term the card also spells counts once per concept, not twice ----------
+
+fn beam_vocab() -> Vocab {
+    Vocab::from_json(
+        r#"{"version":1,"terms":[
+      {"term":"alpha-beam","facet":"technique","aliases":[]},
+      {"term":"gamma-ray","facet":"technique","aliases":[]},
+      {"term":"delta-wing","facet":"technique","aliases":[]},
+      {"term":"kafka","facet":"entity","aliases":[]}]}"#,
+        "t",
+    )
+    .unwrap()
+}
+
+/// n = 10. x carries all three terms and spells none; y carries alpha-beam only but spells it in its title and summary;
+/// f0..f4 carry gamma-ray and delta-wing; k0..k2 match nothing.
+fn beam_cards() -> Vec<Card> {
+    let mut cs = vec![kw(title(base("x"), "Notes x"), &["alpha-beam", "gamma-ray", "delta-wing"])];
+    let mut y = kw(title(base("y"), "alpha-beam notes"), &["alpha-beam"]);
+    y.summary = vec!["alpha-beam 요약입니다 열 자 이상.".into()];
+    cs.push(y);
+    cs.extend((0..5).map(|i| kw(base(&format!("f{i}")), &["gamma-ray", "delta-wing"])));
+    cs.extend((0..3).map(|i| kw(base(&format!("k{i}")), &["kafka"])));
+    cs
+}
+
+#[test]
+fn explicit_terms_reward_cards_that_match_more_of_the_asked_concepts() {
+    // idf: alpha-beam (df 2) 1.482, gamma-ray and delta-wing (df 6) 0.526 each; text "alpha-beam" (df 1) 1.992 with
+    // tf 2 + 0.5 (title) = 2.5 -> 1.992 * 2.5 * 2.2 / 3.7 = 2.962.
+    // Sums: x 2.534, y 1.482 + 2.962 = 4.443 (the term counted as a term and again as text), f 1.052.
+    // Coordination over the 3 asked concepts: x 2.534 * 3/3 = 2.534 > y 4.443 * 1/3 = 1.481 > f 1.052 * 2/3 = 0.701.
+    let q = Query { qid: "C".into(), query: "x".into(), terms: Some(vec!["alpha-beam".into(), "gamma-ray".into(), "delta-wing".into()]) };
+    let res = collect(&beam_cards(), &beam_vocab(), &[q], 40);
+    assert_eq!(keys(&res[0]), ["k-x", "k-y", "k-f0", "k-f1", "k-f2", "k-f3", "k-f4"]);
+}
+
+#[test]
+fn a_query_text_is_not_coordinated() {
+    // The words alpha, beam, gamma, ray, delta, wing resolve as the three phrases; only y spells any of them: "alpha" and
+    // "beam" (df 1, 1.992 * 2.5 * 2.2 / 3.7 = 2.962 each). The plain sum: y 1.482 + 2 * 2.962 = 7.406 > x 2.534 > f 1.052.
+    // Coordinated over the 3 phrases, y would drop to 7.406 / 3 = 2.469 < x.
+    let res = collect(&beam_cards(), &beam_vocab(), &[plain("alpha beam gamma ray delta wing")], 40);
+    assert_eq!(keys(&res[0]), ["k-y", "k-x", "k-f0", "k-f1", "k-f2", "k-f3", "k-f4"]);
 }

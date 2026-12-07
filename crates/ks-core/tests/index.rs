@@ -111,7 +111,7 @@ fn escape_tag_escapes_punctuation_and_space_but_not_letters() {
 }
 
 fn terms(text: &[&str], canon: &[&str]) -> QueryTerms {
-    QueryTerms { text_terms: text.iter().map(|s| s.to_string()).collect(), canon: canon.iter().map(|s| s.to_string()).collect() }
+    QueryTerms { text_terms: text.iter().map(|s| s.to_string()).collect(), canon: canon.iter().map(|s| s.to_string()).collect(), concept_of: vec![] }
 }
 
 #[test]
