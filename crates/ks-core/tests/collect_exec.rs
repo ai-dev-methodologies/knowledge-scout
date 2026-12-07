@@ -180,3 +180,46 @@ fn a_script_as_the_plugin_is_refused_by_the_config() {
     let e = ks_core::discovery::config::DiscoveryConfig::parse("collect:\n  rate: {min_interval: 3}\n").unwrap_err();
     assert!(e.to_string().contains("min_interval"), "unknown fields stay errors: {e}");
 }
+
+/// One-connection-at-a-time server on 127.0.0.1: robots.txt is 404, `/go` redirects to `to`. Returns base and log.
+fn redirect_server(to: String) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::Write;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let mut buf = vec![0u8; 4096];
+            let n = c.read(&mut buf).unwrap_or(0);
+            let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap_or("").to_string();
+            log2.lock().unwrap().push(path.clone());
+            let head = if path == "/go" {
+                format!("HTTP/1.1 302 X\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            } else {
+                "HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            };
+            let _ = c.write_all(head.as_bytes());
+        }
+    });
+    (base, log)
+}
+
+#[test]
+fn a_redirect_into_a_host_an_exec_rule_owns_is_handed_to_that_plugin() {
+    std::env::set_var(FAKE, "1");
+    let (d, mut c) = setup(5);
+    c.allow_http = true;
+    (c.rate.min_interval_secs, c.rate.jitter_secs) = (0.0, 0.0);
+    c.rules[0].hosts = vec!["localhost".into()];
+    let (base, log) = redirect_server("http://localhost:1/p/ok".into());
+    let mut col = Collector::new(&d, &c, Rc::new(SystemClock)).unwrap();
+    let mut r = row("m6", "ok");
+    r.url = format!("{base}/go");
+    let (it, stop) = col.collect_one(&r).unwrap();
+    assert_eq!((it.result.as_str(), it.fetcher.as_str(), stop), ("fetched", "exec", None), "{it:?}");
+    assert!(std::fs::read_to_string(d.path().join("articles/mem/m6.md")).unwrap().contains("body of m6"));
+    assert_eq!(*log.lock().unwrap(), ["/robots.txt", "/go"]);
+    let st: Value = serde_json::from_str(&std::fs::read_to_string(d.collect_state()).unwrap()).unwrap();
+    assert!(st["hosts"].as_object().unwrap().keys().all(|k| !k.starts_with("localhost")), "the http limiter never booked the plugin's host: {st}");
+}

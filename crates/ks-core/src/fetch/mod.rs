@@ -65,6 +65,8 @@ pub enum Outcome {
         host: String,
         detail: String,
     },
+    /// A redirect led into a host an `exec` rule owns: that plugin fetches this URL, under its own limiter.
+    Handoff(String),
 }
 
 /// Time as the limiter sees it; tests use a fake one.

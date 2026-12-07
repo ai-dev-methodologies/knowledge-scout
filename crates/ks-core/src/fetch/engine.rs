@@ -181,14 +181,25 @@ impl Collector {
     /// a host (or a plugin), which and why.
     pub fn collect_one(&mut self, row: &QueueRow) -> Result<(Item, Option<Stop>)> {
         let route = self.route(&row.url);
-        let name = if route == Route::Http { "http" } else { "exec" };
+        let mut name = if route == Route::Http { "http" } else { "exec" };
         let outcome = match self.out_path(row) {
             None => Outcome::Failed(format!("unsafe id or topic for a file name ({:?}, {:?})", row.id, row.topic)),
             Some(out_path) => {
                 let req = FetchRequest { id: row.id.clone(), url: row.url.clone(), topic: row.topic.clone(), out_path };
-                match route {
+                let first = match route {
                     Route::Http => self.http.fetch(&req),
                     Route::Exec(i) => self.execs[i].fetch(&req),
+                };
+                match first {
+                    // the http fetcher was redirected into a host a plugin owns: the plugin fetches the target
+                    Outcome::Handoff(to) => match self.route(&to) {
+                        Route::Exec(i) if route == Route::Http => {
+                            name = "exec";
+                            self.execs[i].fetch(&FetchRequest { url: to, ..req })
+                        }
+                        _ => Outcome::Failed(format!("handoff to {to}, which no plugin takes")),
+                    },
+                    o => o,
                 }
             }
         };
@@ -227,6 +238,7 @@ impl Collector {
                 let st = stop("deferred", &host, &detail);
                 (None, "deferred", Some(detail), st)
             }
+            Outcome::Handoff(to) => (Some(ev(FetchKind::Failed)), "failed", Some(format!("unhandled handoff to {to}")), None),
         };
         if let Some(st) = &stop {
             if !st.key.starts_with("exec#") {

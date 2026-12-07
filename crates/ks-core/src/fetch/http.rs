@@ -345,6 +345,10 @@ impl Fetcher for HttpFetcher {
                     if is_login_path(&next) {
                         return Outcome::LoginRequired { detail: format!("redirected to a login page ({})", next.path()), stop: false };
                     }
+                    // a host an exec plugin owns is never requested by this fetcher: two limiters must not share a host
+                    if self.cfg.rule_for(next.host_str().unwrap_or("")).is_some_and(|r| r.fetcher == "exec") {
+                        return Outcome::Handoff(next.to_string());
+                    }
                     cur = next;
                 }
                 200..=299 => {
