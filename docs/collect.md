@@ -10,7 +10,7 @@ ks collect status --dir D                      # pending, queue and event counts
 
 Exit codes: 0 ok, 2 error, 3 some rows were left for a later run (a host deferred, backed off or capped, a signed-out plugin; `stopped` and `hosts_stopped` in the JSON say which and why). A stop applies to one host (or one plugin) only: the run goes on with the other hosts' rows in priority order, and the stopped host's rows are reported as `deferred` (no event). A dry run prints which fetcher would take each row and changes nothing.
 
-Only one `ks collect` runs per directory (`D/collect.lock`). `fetch` for a URL that is not in the queue uses the topic `adhoc`; its event is recorded like any other (`ks discover` counts it as unknown).
+Only one `ks collect` runs per directory (`D/collect.lock`). The lock and the limiter state are per discovery directory: two directories (two research projects) running `ks collect` at the same time each have their own limiter and can request the same host concurrently. Run collections for different directories one after another (for example from one scheduler job). `fetch` for a URL that is not in the queue uses the topic `adhoc`; its event is recorded like any other (`ks discover` counts it as unknown).
 
 ## What a run reads and writes
 
@@ -65,6 +65,8 @@ collect:
 
 ## The exec plugin protocol
 
+**Politeness is the plugin's obligation.** ks does not put an exec plugin's requests through its limiter or robots.txt check (the plugin may need its own browser session and its own state, as research's Medium fetcher does with `work/collector/rate_state.json`). A plugin must keep §12's rules itself: one request at a time per host, every request through a persistent rate limiter, robots.txt respected for what it fetches, and exit 3 rather than waiting out a long limit.
+
 For hosts the built-in fetcher must not or cannot serve (for example Medium, which needs a signed-in browser), an external program fetches one URL per invocation. It runs through the same runner as discovery's external providers: its own process group, killed with all its children at `timeout_secs`, at most 16 MiB of stdout, no environment variable naming Redis.
 
 stdin, one JSON line:
@@ -94,4 +96,4 @@ The plugin owns its own rate limiting (research's Medium fetcher keeps `work/col
 
 ## Not in this version
 
-A browser-rendered fetcher (JS pages through the ks browser daemon), per-rule rate settings, a persistent robots.txt cache across runs, non-UTF-8 charsets (bodies are read as UTF-8 with replacement), and an HTTP proxy.
+A `skipped` fetch event: a robots.txt refusal is a `failed` event (with `skipped_robots` in the log) because contract v1 (§10) has no `skipped` event kind, so `ks discover` cannot yet tell it from a broken page; that needs a contract change. A browser-rendered fetcher (JS pages through the ks browser daemon), per-rule rate settings, a persistent robots.txt cache across runs, non-UTF-8 charsets (bodies are read as UTF-8 with replacement), and an HTTP proxy.
