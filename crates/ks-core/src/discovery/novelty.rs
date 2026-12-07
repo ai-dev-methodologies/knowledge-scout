@@ -3,7 +3,8 @@
 //!
 //! The article's title and subtitle become a `ks search` query (words of at least three letters, stopwords removed);
 //! the similarity is the share of those words the best-matching card contains, among the top [`TOP_CARDS`] cards
-//! search ranks (search puts vocabulary matches before text hits, so the closest card need not rank first).
+//! search ranks (search orders by a score in which a rare vocabulary term can outweigh several words, so the card that
+//! contains the most words need not rank first).
 //! [`CardsNovelty`] searches the card files, [`IndexNovelty`] the Redis index; both rank exactly as `ks search` does.
 use super::score::tokenize;
 use crate::card::Card;
@@ -57,7 +58,7 @@ fn query(terms: &[String]) -> Query {
 }
 
 /// How many of the top-ranked cards N compares with. Ceiling: a near-duplicate ranked below this many cards (each
-/// matching more vocabulary terms of the title) is missed; raise it if reviews show such misses.
+/// scoring higher, for example by rarer vocabulary terms of the title) is missed; raise it if reviews show such misses.
 pub const TOP_CARDS: usize = 20;
 
 /// The highest similarity among the cards of one ranking (text hits over query terms).
