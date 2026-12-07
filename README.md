@@ -6,25 +6,28 @@ English | [한국어](README.ko.md)
 
 knowledge-scout is a knowledge search system for one person or a small team, built on Redis. Good technical articles come out faster than anyone can read them. Each article you pick to keep becomes a knowledge card, and the card is searchable whether or not you have read the article. When you start a design, knowledge-scout finds the cards that bear on it and hands them back as evidence.
 
-The engine in this repository is public. Your knowledge cards and source articles stay private, in your own directories. Version 0.3.0 is released and runs on macOS. The branch after it adds `ks eval`, versioned index builds, and `ks discover` (see Unreleased in [CHANGELOG.md](CHANGELOG.md)). You can try it on a public sample of 17 cards in [Try it](#try-it).
+The engine in this repository is public. Your knowledge cards and source articles stay private, in your own directories. Version 0.3.0 is released and runs on macOS. The branch after it adds `ks eval`, versioned index builds, `ks discover`, and `ks collect` (see Unreleased in [CHANGELOG.md](CHANGELOG.md)). You can try it on a public sample of 17 cards in [Try it](#try-it).
 
 <!-- s:concept -->
 ## Concept and impact
 ```mermaid
-flowchart LR
-    A["New technical articles<br/>more than you can read"] --> S["You pick what to keep<br/>read or not"] --> B["Knowledge card<br/>problem · technique · limits"]
-    B --> C[("Redis<br/>links cards by problem and technique")]
-    C --> D["AI session<br/>sorts into A · B · C, shows limits"]
-    D --> E["Evidence for<br/>your next design"]
-    E -.->|"new questions"| S
+flowchart TB
+    D["Discover · ks discover<br/>channels, incremental polling, S = R·F·N·P, three bands<br/>one-line human review, self-calibration"] --> C["Collect · ks collect<br/>built-in HTTPS fetcher: RFC 9309 robots, per-host limiter, SSRF guard<br/>exec plugin for a site that needs a logged-in browser"]
+    C --> P["Processing backends (outside ks)<br/>the API or a Claude Code subagent"]
+    P --> K["Knowledge cards"] --> G["Validation gate"] --> I[("Versioned index<br/>atomic switch")]
+    I --> E["ks eval · regression gate in CI"]
+    I --> S["Search → evidence for your next design<br/>A same problem · B technique · C reference"]
+    S -.->|"new questions"| D
 ```
+
+**Why this shape.** Fetching is the bottleneck: a site lets you load only so many pages a day, so `ks discover` spends that budget where new relevant articles are likely. Your review time is scarcer still, so you answer one line for the unclear few and nothing for the rest. Processing can be scaled with money or quota, so it stays outside `ks`.
 
 Each article you pick becomes one **knowledge card**, which records the problem the article tackles, the technique it uses, its limits, and the kind of evidence behind it. A **controlled vocabulary** of entities, techniques, and domains tags every card. Describe a design task in a sentence or two. Your AI session (Claude Code) turns it into vocabulary terms and short problem phrases, and Redis recalls the cards that share them. The AI session then sorts those cards into **A** same problem, **B** a technique to borrow, and **C** reference, and shows each card's limits next to it as evidence for your next design.
 
 - **Precision@10 went from 0.298 to 0.796 in my private search lab.** Precision@10 is the share of relevant cards in the top 10. The gain runs from `ks search`, the default engine, to the experimental `ks fusion` ranker with its optional CPU embedding switched on. Both were measured in query-only search on the half of the queries kept for development. 0.796 is still just short of 0.80, the bar set for launch.
 - **Search quality is a number you can rerun.** `ks eval` scores the public sample at recall@10 0.95, MRR 0.950 and nDCG@10 0.950 on 40 golden queries, and CI fails when a change lowers them ([details](#search-quality-you-can-rerun)).
 - **It runs on Redis and a CPU.** It uses no GPU and no vector database.
-- **I use it every day**, on my own private pool of cards. That pool is not public, and I have not read every article behind it.
+- **I use it every day**, on a private pool of about 17.5k cards. That pool is not public, and I have not read every article behind it. Every public number here comes from the 17-card sample pool unless it says "lab".
 
 <!-- s:why -->
 ## Why I built this
@@ -42,12 +45,11 @@ To build it, I studied one Redis article and Ilyas Ibrahim's three-part series o
 | Write the standards into the workflow | Ilyas, part 3 | A fixed card schema and a controlled vocabulary |
 
 My part was to move these principles from agents to the design work that a person and an AI do together, to point them at the articles I saved but have not read, and to build them into a system that runs. Every article becomes a card with the same fields. The controlled vocabulary links the cards. So an article about memory growth in a batch job can come up for a log-analysis task, because both use the same technique, even if I never read it. Redis does the recall. The AI session makes the judgment, and it reads only the cards that come back.
-
 **Inspired by** (I borrowed ideas, not code, and built the system myself): [Redis as Agent Memory](https://medium.com/gitconnected/redis-as-agent-memory-building-stateful-ai-agents-with-redis-and-langchain-3dcd191a4fc2) (agent memory moved out into a shared store, with Redis as the memory layer) and three articles by Ilyas Ibrahim: [context amnesia in practice](https://medium.com/@ilyas.ibrahim/how-i-made-claude-code-agents-coordinate-100-and-solved-context-amnesia-5938890ea825) (agents redid each other's work until a main agent with a shared registry coordinated them), [the 4-step protocol](https://medium.com/@ilyas.ibrahim/the-4-step-protocol-that-fixes-claude-codes-context-amnesia-c3937385561c) (registry, context injection, sequencing, verification gates), and [production-grade systems without context drift](https://medium.com/@ilyas.ibrahim/how-to-build-production-grade-systems-with-claude-code-87f73dd311b9) (review chains, standards written into the workflow).
 
 <!-- s:diagram -->
 ## Architecture
-The system is a loop of six stages. The articles you pick pass through the card factory and become Markdown cards. Redis indexes the cards, and Claude Code or the remote MCP server for a team calls them up. Questions that come up during design go back into the collection queue. The first two stages run partly outside this repository: `ks discover` or `ks research search --queue` writes the queue, a collector you run yourself fetches the articles, and `ks card import` loads the card factory's output. `/ks:add` writes one card at a time.
+The system is a loop of six stages. The articles you pick pass through the card factory and become Markdown cards. Redis indexes the cards, and Claude Code or the remote MCP server for a team calls them up. Questions that come up during design go back into the collection queue. The first two stages run partly outside this repository: `ks discover` or `ks research search --queue` writes the queue, `ks collect` (or a collector you run yourself) fetches the articles, and `ks card import` loads the card factory's output. `/ks:add` writes one card at a time.
 
 ```mermaid
 flowchart TB
@@ -64,7 +66,7 @@ flowchart TB
 
 <!-- s:status -->
 ## Results and where it stands
-Version 0.3.0 ships `ks search` (Redis matches vocabulary terms and text, no model), the Claude Code plugin (`/ks:search`, `/ks:add`, `/ks:research`), a search-only remote MCP server with API keys, the collection queue, the public sample, and `ks fusion`, an experimental ranker at demo level. The Unreleased work adds `ks eval`, a validation gate and zero-downtime index builds, and `ks discover`. It runs on macOS with Redis 8, and my own setup is one MacBook running Redis and the MCP server. On Linux its tests pass in CI, but real use is unverified. Windows is not supported. `ks export --scope team` and `FT.HYBRID` are on the backlog. See [CHANGELOG.md](CHANGELOG.md).
+Version 0.3.0 ships `ks search` (Redis matches vocabulary terms and text, no model), the Claude Code plugin (`/ks:search`, `/ks:add`, `/ks:research`), a search-only remote MCP server with API keys, the collection queue, the public sample, and `ks fusion`, an experimental ranker at demo level. The Unreleased work adds `ks eval`, a validation gate and zero-downtime index builds, `ks discover`, and `ks collect`. It runs on macOS with Redis 8, and my own setup is one MacBook running Redis and the MCP server. The workspace's 591 tests pass on macOS. On Linux its tests pass in CI, but real use is unverified. Windows is not supported. `ks export --scope team` and `FT.HYBRID` are on the backlog. See [CHANGELOG.md](CHANGELOG.md).
 
 ### Search quality you can rerun
 `ks eval` scores the ranking against a golden file of queries with graded labels. It prints recall@k, MRR and nDCG@10 per query and as a macro average, and exits 1 when a macro metric falls more than 0.02 below a baseline. The public sample ships 40 golden queries (English, Korean, titles, concepts, multi-term, hard negatives, cross-lingual) and a committed baseline. The baseline for `ks search` is recall@10 0.950, MRR 0.950 and nDCG@10 0.950 ([BASELINE.md](examples/sample-data/BASELINE.md)). The weak spot is cross-lingual: an English query against a Korean card found its card in 1 of 3 cases. The CI job `eval` runs this on every push and fails on a regression. The pool has only 17 cards, so read this as a tripwire for ranking changes, not as quality on a large pool. [docs/eval.md](docs/eval.md) has the metrics and how to update the baseline. Run it yourself on a Redis that holds no index of yours:
@@ -86,8 +88,7 @@ All numbers in this section come from my private search lab, not from the public
 | `ks fusion` + CPU embedding (`--switch on`) | 0.796 | 0.808 |
 
 **Method.** A frozen snapshot of 5,607 cards. 100 real-use queries (80 Korean, 20 English), plus golden and new query sets. A Claude Sonnet judge graded 40,907 (query, card) pairs. Its agreement with a Claude Opus judge is weighted kappa 0.903, measured on a 61-packet sample that Opus cross-judged. The queries are split into dev and test halves, and the test half is sealed. Out-of-fold means each query is scored by models fitted without it. The shipped weights were fitted on the dev queries, so these are not results on unseen data. **Where it stands.** With the embedding, query + terms clears the gate (0.808) and query only falls just short (0.796). On CPU only, both modes are below it. The sealed test half has not been run, so these are dev numbers, not a final result.
-
-**Caveats.** The judge is an LLM. The lab set, the judgments, and the trained weights are private, so this repository alone cannot reproduce the table. The numbers come from one corpus and one query mix. The embedding row is the live-embedding run. With cached query vectors, query only scores 0.802. In the lab harness, a query takes about 15 ms p50 on CPU only and about 190 ms p50 with a live CPU embedding. The Rust `ks fusion` returns the same top 40 ids and scores as the lab's JS reference on all 112 dev query forms, in both modes and on both paths. The 361 workspace tests passed at the commit that added it (a7cb2ab). [docs/FUSION.md](docs/FUSION.md) has the measurements this repository can show.
+**Caveats.** The judge is an LLM. The lab set, the judgments, and the trained weights are private, so this repository alone cannot reproduce the table. The numbers come from one corpus and one query mix. The embedding row is the live-embedding run. With cached query vectors, query only scores 0.802. In the lab harness, a query takes about 15 ms p50 on CPU only and about 190 ms p50 with a live CPU embedding. The Rust `ks fusion` returns the same top 40 ids and scores as the lab's JS reference on all 112 dev query forms, in both modes and on both paths. [docs/FUSION.md](docs/FUSION.md) has the measurements this repository can show.
 
 <!-- s:quickstart -->
 ## Try it
@@ -127,8 +128,8 @@ Task: "I want to find slow requests in web server logs and narrow down the cause
 If card A says "assumes a single server", that sentence is shown as written, and you decide whether it fits your setup. A card's limits never move it up or down a tier.
 
 <!-- s:discovery -->
-## Discovery: choosing what to collect
-Collection is the bottleneck. A site lets you load only so many pages a day, and your own review time is scarcer still. `ks discover` spends the page budget where new relevant articles are likely and asks you to judge only the unclear ones. From a topic you define it derives channels (search queries, for now), polls the channels worth the most per page, and reads only what is new since the last poll. Each article gets a score S = R · F · N · P (relevance, freshness, novelty against your own cards, source record). High scores are accepted, low ones rejected, and the band between goes to a digest capped at 10 a day. Accepted articles enter a priority queue for your collector. Commands: `ks discover init` creates the directory, `plan` shows what the next poll would choose, `poll` runs one cycle, `review` prints today's digest, `decide` records your answers, `queue` lists what waits to be collected, and `stats` shows yield per 100 pages and auto-accept precision. `ks collect run --dir D` then fetches the queue itself: public pages over HTTPS with robots.txt, per-host rate limits and caps, written as Markdown with front matter, and a plugin can serve hosts that need a login ([docs/collect.md](docs/collect.md)). The built-in provider searches Google through the browser daemon (see the notice below). Diagram and design: [ARCHITECTURE.md](ARCHITECTURE.md#11-discovery).
+## Discovery and collection: spend the budget where it pays
+Collection is the bottleneck, and your review time is scarcer still. `ks discover` derives channels (search queries, for now) from a topic you define, polls the ones worth the most per page, and reads only what is new since the last poll. Each article gets a score S = R · F · N · P (relevance, freshness, novelty against your own cards, source record). High scores are accepted, low ones rejected, and the band between goes to a digest capped at 10 a day that you answer in one line (`ks discover decide`). Your answers also move the accept threshold toward a 0.9 precision target, so review shrinks as the system calibrates. Other commands: `init`, `plan`, `poll`, `review`, `queue`, `stats`. Accepted articles enter a priority queue, and `ks collect run --dir D` fetches it. The built-in fetcher takes public pages over HTTPS only, reads robots.txt per RFC 9309 (a disallowed URL is never requested), keeps a persistent per-host rate limit, and refuses private and loopback addresses (the SSRF guard). A site that needs a logged-in browser goes to an `exec` plugin you provide, which must keep its own politeness. In one real run, a public page cost 2 requests: robots.txt and the page. `ks` does not turn pages into cards: the API or a Claude Code subagent does that, outside `ks`, and `ks card import` loads the result through the validation gate. Details: [docs/collect.md](docs/collect.md) and [ARCHITECTURE.md](ARCHITECTURE.md#11-discovery). The built-in discovery provider searches Google through the browser daemon (see the notice below).
 
 <!-- s:remote -->
 ## Remote MCP (v0.2.0)
@@ -147,7 +148,6 @@ It fits when one person or a small team saves more articles than they can read, 
 <!-- s:rag -->
 ## Is this RAG?
 Yes, in the broad sense: it searches first, then an AI reads what it found. It differs in two ways. It searches **cards**, not chunks of raw articles. And `ks search` finds them by **tags and exact text matches** (keyword search). `ks fusion` can add a local CPU embedding as one group of ranking features, but there is still no vector database or vector index. Signs to move further toward RAG or a vector database (the thresholds are proposals, not measurements): (1) Fewer than 85% of expected cards reach the 40 candidates on fresh queries, or rephrased queries score clearly lower: use embeddings. In the lab, the `ks fusion` embedding adds about 0.05 precision@10 in query-only mode. (2) You need articles that have no card, or details missing from cards: search raw text chunks. (3) Korean questions must find English articles directly: use multilingual embeddings such as bge-m3. Text matching cannot cross languages. (4) A million vectors or more, or tens of queries per second: an HNSW index in Redis first, then a dedicated vector database.
-
 **Backlog notice: `FT.HYBRID` (keyword plus vector hybrid search in one Redis query) is on the backlog and will be provided later.** The evidence and sources ([BEIR](https://arxiv.org/abs/2104.08663), [Anthropic Contextual Retrieval](https://www.anthropic.com/news/contextual-retrieval), [Redis `FT.HYBRID`](https://redis.io/docs/latest/commands/ft.hybrid/), and others) are in [docs/SEARCH-AND-RAG.md](docs/SEARCH-AND-RAG.md). Most are vendor tests or small studies. Read them as hints, and measure on your own queries.
 
 <!-- s:google -->

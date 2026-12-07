@@ -175,7 +175,7 @@ flowchart TB
     SC -->|"between"| RV["Review band<br/>digest, capped per day"]
     RV -->|"ks discover decide"| AC
     AC --> Q["Priority queue<br/>π = w_t · S"]
-    Q --> CO["Collector (outside this repository)"]
+    Q --> CO["Collect: ks collect (section 12)<br/>or a collector you run yourself"]
     CO -->|"fetch events"| PL
     AC -.->|"audit samples move τ_hi"| SC
 ```
@@ -192,13 +192,23 @@ At `S ≥ τ_hi` (0.55 by default) an article is accepted; at `S ≤ τ_lo` (0.1
 
 **Calibration.** The digest also shows a few randomly drawn auto decisions as audit samples. From your answers, `τ_hi` moves by one step (0.05) toward a precision target of 0.9 for auto-accepts, and every change is a row in `calibration.jsonl` with its evidence. `ks discover stats` reports yield per 100 pages, review share, auto-accept precision and pages per poll.
 
-**Queue and collector.** An accepted article enters `queue.jsonl` with priority `π = w_t · S`, so a high-scoring new article is collected before older, lower-scoring ones. The collector reads pending rows and writes `fetch-events.jsonl`; `ks` reads those events to update the queue state and channel statistics. This is the same boundary as section 9: the engine decides what to fetch, and a collector outside the repository fetches it. `ks research search --queue` still works as before.
+**Queue and collector.** An accepted article enters `queue.jsonl` with priority `π = w_t · S`, so a high-scoring new article is collected before older, lower-scoring ones. The collector reads pending rows and writes `fetch-events.jsonl`; `ks` reads those events to update the queue state and channel statistics. `ks collect` (section 12) is that collector, and the file contract is the same boundary as section 9, so a collector you run yourself still works: discovery decides what to fetch, and the collector fetches it. `ks research search --queue` still works as before.
 
 **Providers and files.** The built-in provider `google` runs a Google search through the browser daemon, limited to the last 7 days, and carries the terms-of-service notice in the README. Another source plugs in as an external program in `discovery.yaml`: an argv whose first element is an interpreter (never a script run through its shebang) that reads one JSON request on stdin and writes JSON lines on stdout. All state lives in one directory (`--dir`): `discovery.yaml` and `topics.yaml` are written by a person, and `channels.jsonl`, `candidates.jsonl`, `decisions.jsonl`, `queue.jsonl`, `digests.jsonl`, `calibration.jsonl` and `polls.jsonl` by `ks`. `ks discover init --dir <dir>` writes a commented `discovery.yaml` with every default and an example `topics.yaml`. Writes are ordered so that a cycle killed half way lists the same articles again and drops them as duplicates, and never skips one it did not record.
 
 ## 12. Collect
 
 `ks collect` fetches what `ks discover` queued, so the repository covers discovery, selection and collection. Only public pages are fetched by the built-in code; hosts that need a login go to a plugin.
+
+Sections 11 and 12 are one loop. Discovery spends the page budget and the person's review time; collection spends the page budget on the fetches that discovery chose; the fetch events flow back and tune the next plan. Processing (turning an article into a card) happens outside `ks` and re-enters through `ks card import` and the validation gate (section 10).
+
+```mermaid
+flowchart LR
+    DI["11 · ks discover<br/>plan, poll, score, review"] -->|"queue.jsonl"| CL["12 · ks collect<br/>http fetcher or exec plugin"]
+    CL -->|"fetch-events.jsonl"| DI
+    CL -->|"articles/*.md"| PR["Processing, outside ks<br/>API or Claude Code subagent"]
+    PR -->|"cards: ks card import"| VG["Validation gate, then<br/>versioned index (section 10)"]
+```
 
 ```mermaid
 flowchart TB
