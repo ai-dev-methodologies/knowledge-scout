@@ -1,0 +1,208 @@
+//! The persistent per-host rate limiter. All times are Unix milliseconds passed in by the caller, so tests run on a
+//! fake clock. State lives in a JSON file under the discovery directory and survives between runs: a run that
+//! stops on a backoff or a cap leaves the host blocked until the stated time.
+use crate::discovery::config::RateConfig;
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+pub type Ms = i64;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostState {
+    /// Earliest time the next request may start (last start + min interval + jitter).
+    #[serde(default)]
+    pub next_at: Ms,
+    /// Start times of requests in the last 24 h.
+    #[serde(default)]
+    pub requests: Vec<Ms>,
+    /// No request before this time (backoff after a throttle).
+    #[serde(default)]
+    pub blocked_until: Ms,
+    /// Throttles in a row.
+    #[serde(default)]
+    pub throttles: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Limiter {
+    #[serde(default)]
+    pub hosts: BTreeMap<String, HostState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    Interval,
+    Backoff,
+    HourCap,
+    DayCap,
+}
+
+impl Why {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Why::Interval => "interval",
+            Why::Backoff => "backoff",
+            Why::HourCap => "hourly_cap",
+            Why::DayCap => "daily_cap",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Go,
+    /// Not before this time.
+    Wait(Ms, Why),
+}
+
+const HOUR_MS: Ms = 3_600_000;
+const DAY_MS: Ms = 86_400_000;
+
+fn ms(secs: f64) -> Ms {
+    (secs * 1000.0).round() as Ms
+}
+
+impl Limiter {
+    /// May `host` be requested at `now`? When not, the earliest time and the reason (the longest wait wins).
+    pub fn check(&self, host: &str, now: Ms, cfg: &RateConfig) -> Verdict {
+        let Some(h) = self.hosts.get(host) else { return Verdict::Go };
+        let mut worst: Option<(Ms, Why)> = None;
+        let mut note = |t: Ms, w: Why| {
+            if t > now && worst.is_none_or(|(b, _)| t > b) {
+                worst = Some((t, w));
+            }
+        };
+        note(h.next_at, Why::Interval);
+        note(h.blocked_until, Why::Backoff);
+        let in_hour: Vec<Ms> = h.requests.iter().copied().filter(|&t| t > now - HOUR_MS).collect();
+        if in_hour.len() >= cfg.per_hour as usize {
+            // the request that must leave the window for a slot to open
+            let k = in_hour.len() - cfg.per_hour as usize;
+            note(in_hour[k] + HOUR_MS, Why::HourCap);
+        }
+        let in_day: Vec<Ms> = h.requests.iter().copied().filter(|&t| t > now - DAY_MS).collect();
+        if in_day.len() >= cfg.per_day as usize {
+            let k = in_day.len() - cfg.per_day as usize;
+            note(in_day[k] + DAY_MS, Why::DayCap);
+        }
+        match worst {
+            Some((t, w)) => Verdict::Wait(t, w),
+            None => Verdict::Go,
+        }
+    }
+
+    /// A request to `host` starts at `now`; the next may start after the interval plus `jitter_ms`.
+    pub fn record_request(&mut self, host: &str, now: Ms, jitter_ms: Ms, cfg: &RateConfig) {
+        let h = self.hosts.entry(host.to_string()).or_default();
+        h.requests.retain(|&t| t > now - DAY_MS);
+        h.requests.push(now);
+        h.requests.sort_unstable();
+        h.next_at = now + ms(cfg.min_interval_secs) + jitter_ms.max(0);
+    }
+
+    /// A 429/403/challenge at `now`. Returns the time before which `host` is not requested again.
+    pub fn record_throttle(&mut self, host: &str, now: Ms, cfg: &RateConfig) -> Ms {
+        let h = self.hosts.entry(host.to_string()).or_default();
+        let secs = (cfg.backoff_base_secs * 2f64.powi(h.throttles.min(30) as i32)).min(cfg.backoff_max_secs);
+        h.throttles += 1;
+        h.blocked_until = now + ms(secs);
+        h.blocked_until
+    }
+
+    /// A normal answer: the run of throttles ends.
+    pub fn record_ok(&mut self, host: &str) {
+        if let Some(h) = self.hosts.get_mut(host) {
+            h.throttles = 0;
+        }
+    }
+
+    /// A missing file is an empty state; a damaged one is an error (resetting it would forget a backoff).
+    pub fn load(path: &Path) -> Result<Limiter> {
+        match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str(&s).map_err(|e| Error::msg(format!("{}: {e}", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Limiter::default()),
+            Err(e) => Err(Error::msg(format!("{}: {e}", path.display()))),
+        }
+    }
+
+    /// Written to a temporary file and renamed, so a kill never leaves half a state.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        let io = |e: std::io::Error| Error::msg(format!("{}: {e}", path.display()));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self).expect("state serializes")).map_err(io)?;
+        std::fs::rename(&tmp, path).map_err(io)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const S: Ms = 1000;
+    fn cfg() -> RateConfig {
+        RateConfig { min_interval_secs: 5.0, jitter_secs: 3.0, per_hour: 3, per_day: 5, backoff_base_secs: 60.0, backoff_max_secs: 200.0, max_throttles: 2, max_wait_secs: 120.0 }
+    }
+
+    #[test]
+    fn a_new_host_may_go_then_waits_the_interval_plus_jitter() {
+        let mut l = Limiter::default();
+        assert_eq!(l.check("a.com", 0, &cfg()), Verdict::Go);
+        l.record_request("a.com", 10 * S, 2 * S, &cfg());
+        assert_eq!(l.check("a.com", 11 * S, &cfg()), Verdict::Wait(17 * S, Why::Interval));
+        assert_eq!(l.check("a.com", 17 * S, &cfg()), Verdict::Go);
+        assert_eq!(l.check("b.com", 11 * S, &cfg()), Verdict::Go, "hosts are independent");
+    }
+
+    #[test]
+    fn the_hourly_cap_blocks_until_the_oldest_request_leaves_the_hour() {
+        let mut l = Limiter::default();
+        let c = RateConfig { min_interval_secs: 0.0, jitter_secs: 0.0, ..cfg() };
+        for t in [0, 100, 200] {
+            l.record_request("a.com", t * S, 0, &c);
+        }
+        assert_eq!(l.check("a.com", 300 * S, &c), Verdict::Wait(3600 * S, Why::HourCap));
+        assert_eq!(l.check("a.com", 3600 * S, &c), Verdict::Go, "only two requests are left in the hour");
+    }
+
+    #[test]
+    fn the_daily_cap_blocks_until_the_oldest_request_leaves_the_day() {
+        let mut l = Limiter::default();
+        let c = RateConfig { min_interval_secs: 0.0, jitter_secs: 0.0, per_hour: 100, ..cfg() };
+        for t in [0, 4000, 8000, 12000, 16000] {
+            l.record_request("a.com", t * S, 0, &c);
+        }
+        assert_eq!(l.check("a.com", 20000 * S, &c), Verdict::Wait(86_400 * S, Why::DayCap));
+        assert_eq!(l.check("a.com", 86_401 * S, &c), Verdict::Go);
+    }
+
+    #[test]
+    fn throttles_back_off_exponentially_to_the_bound_and_success_resets() {
+        let mut l = Limiter::default();
+        let c = cfg();
+        assert_eq!(l.record_throttle("a.com", 0, &c), 60 * S);
+        assert_eq!(l.check("a.com", 10 * S, &c), Verdict::Wait(60 * S, Why::Backoff));
+        assert_eq!(l.record_throttle("a.com", 60 * S, &c), 60 * S + 120 * S);
+        assert_eq!(l.record_throttle("a.com", 200 * S, &c), 200 * S + 200 * S, "bounded by backoff_max_secs");
+        assert_eq!(l.hosts["a.com"].throttles, 3);
+        l.record_ok("a.com");
+        assert_eq!(l.hosts["a.com"].throttles, 0);
+    }
+
+    #[test]
+    fn the_state_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("ks-limiter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("collect-state.json");
+        assert!(Limiter::load(&p).unwrap().hosts.is_empty(), "a missing file is an empty state");
+        let mut l = Limiter::default();
+        l.record_request("a.com", 10 * S, 0, &cfg());
+        l.record_throttle("a.com", 11 * S, &cfg());
+        l.save(&p).unwrap();
+        let back = Limiter::load(&p).unwrap();
+        assert_eq!(back.hosts, l.hosts);
+        std::fs::write(&p, "{broken").unwrap();
+        assert!(Limiter::load(&p).is_err(), "a damaged state is an error, never reset silently");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
