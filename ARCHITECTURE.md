@@ -196,3 +196,24 @@ At `S ≥ τ_hi` (0.55 by default) an article is accepted; at `S ≤ τ_lo` (0.1
 
 **Providers and files.** The built-in provider `google` runs a Google search through the browser daemon, limited to the last 7 days, and carries the terms-of-service notice in the README. Another source plugs in as an external program in `discovery.yaml`: an argv whose first element is an interpreter (never a script run through its shebang) that reads one JSON request on stdin and writes JSON lines on stdout. All state lives in one directory (`--dir`): `discovery.yaml` and `topics.yaml` are written by a person, and `channels.jsonl`, `candidates.jsonl`, `decisions.jsonl`, `queue.jsonl`, `digests.jsonl`, `calibration.jsonl` and `polls.jsonl` by `ks`. `ks discover init --dir <dir>` writes a commented `discovery.yaml` with every default and an example `topics.yaml`. Writes are ordered so that a cycle killed half way lists the same articles again and drops them as duplicates, and never skips one it did not record.
 
+## 12. Collect
+
+`ks collect` fetches what `ks discover` queued, so the repository covers discovery, selection and collection. Only public pages are fetched by the built-in code; hosts that need a login go to a plugin.
+
+```mermaid
+flowchart TB
+    Q["queue.jsonl<br/>pending, highest priority first<br/>(latest row per id; ids settled by an event skipped)"] --> R["Route by host<br/>collect.rules, first match"]
+    R -->|"default"| H["http fetcher"]
+    R -->|"exec rule"| X["exec plugin<br/>JSON on stdin, JSON on stdout"]
+    H --> RB["robots.txt per host<br/>disallowed = recorded skip, never fetched"]
+    RB --> LM["Persistent limiter<br/>interval + jitter, hourly and daily caps<br/>collect-state.json"]
+    LM --> GET["HTTPS GET<br/>timeouts, redirect, size and type caps"]
+    GET -->|"429 / 403 / challenge"| BO["Backoff, bounded<br/>then stop that host, resumable"]
+    GET --> EX["Extract main content<br/>article, main, else text density"]
+    EX --> MD["articles/topic/id.md<br/>front matter + Markdown"]
+    MD --> EV["fetch-events.jsonl<br/>contract v1"]
+    X --> EV
+    EV -->|"ks discover folds it into the queue"| Q
+```
+
+Only public addresses are fetched: every resolved address of the first URL and of each redirect hop is checked, and the connection goes only to checked addresses (`fetch::addr`). One `ks collect` runs per directory (`collect.lock`), so no host is ever requested twice at once. Every request, including robots.txt and each redirect hop (followed by hand, so each hop is limited and checked), passes the host's limiter, whose state survives between runs. A throttled host backs off exponentially; when the backoff repeats, or is longer than a run may sleep (`max_wait_secs`), or a cap is full, the run stops working on *that host* (other hosts go on in priority order; exit 3) and the next run resumes from the state file, where the stop reason is kept per host. robots.txt follows RFC 9309: our own group alone (exact, case-insensitive product token), `*` only as the fallback, percent-normalised paths, the first 500 KiB parsed. An unreachable robots.txt (5xx, network error) or a transport error defers the host the same way, without an event (RFC 9309: a temporary full disallow). Results are `fetched`, `failed`, `noise`, `login_required` or `blocked` events exactly as in contract v1; the reason for each (including robots skips, which are `failed` events) goes to `collect-log.jsonl`. Settings, the exec plugin protocol and the files: [docs/collect.md](docs/collect.md).

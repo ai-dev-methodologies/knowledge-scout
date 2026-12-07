@@ -21,6 +21,150 @@ pub struct DiscoveryConfig {
     /// The ks data directory whose cards count as already collected and feed novelty.
     #[serde(default)]
     pub cards: Option<CardsConfig>,
+    /// `ks collect`: which fetcher serves which host, rate limits and the output directory.
+    #[serde(default)]
+    pub collect: CollectConfig,
+}
+
+/// The `collect:` section. Without it every URL goes to the built-in `http` fetcher with the defaults below.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CollectConfig {
+    /// Where articles are written (`<out>/<topic>/<id>.md`), relative to the discovery directory.
+    pub out: PathBuf,
+    pub user_agent: String,
+    /// TEST ONLY (off by default): allow plain `http://` URLs and the literal host `127.0.0.1`, for the in-process
+    /// test server. Off: only HTTPS to public addresses is fetched (`fetch::addr`).
+    pub allow_http: bool,
+    pub timeout_secs: u64,
+    pub max_redirects: u32,
+    pub max_bytes: u64,
+    /// Accepted `Content-Type`s (media type only).
+    pub content_types: Vec<String>,
+    /// Extracted text shorter than this many characters is `noise`.
+    pub min_chars: usize,
+    pub rate: RateConfig,
+    /// First matching rule wins; a URL no rule matches goes to the built-in `http` fetcher.
+    pub rules: Vec<CollectRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct RateConfig {
+    /// Least seconds between two requests to one host.
+    pub min_interval_secs: f64,
+    /// Up to this many seconds are added at random to each interval.
+    pub jitter_secs: f64,
+    pub per_hour: u32,
+    pub per_day: u32,
+    /// After a 429/403/challenge: wait base·2^n seconds (n = consecutive throttles), at most `backoff_max_secs`.
+    pub backoff_base_secs: f64,
+    pub backoff_max_secs: f64,
+    /// Throttles in a row (the first answer included) before the run stops; the others are retried after the backoff.
+    pub max_throttles: u32,
+    /// A wait longer than this (an interval, a backoff) stops the run instead of sleeping; the state file keeps it.
+    pub max_wait_secs: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectRule {
+    /// Host patterns: `example.com`, or `*.example.com` (the domain and its subdomains).
+    pub hosts: Vec<String>,
+    /// `http` (built in) or `exec` (an external program, see docs/collect.md).
+    pub fetcher: String,
+    #[serde(default)]
+    pub exec: Option<Vec<String>>,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    #[serde(default = "d_timeout")]
+    pub timeout_secs: u64,
+}
+
+impl Default for CollectConfig {
+    fn default() -> Self {
+        CollectConfig {
+            out: PathBuf::from("articles"),
+            user_agent: format!("knowledge-scout/{} (+https://github.com/; ks collect)", env!("CARGO_PKG_VERSION")),
+            allow_http: false,
+            timeout_secs: 20,
+            max_redirects: 5,
+            max_bytes: 2 << 20,
+            content_types: vec!["text/html".into(), "application/xhtml+xml".into()],
+            min_chars: 200,
+            rate: RateConfig::default(),
+            rules: vec![],
+        }
+    }
+}
+
+impl Default for RateConfig {
+    fn default() -> Self {
+        RateConfig { min_interval_secs: 5.0, jitter_secs: 3.0, per_hour: 60, per_day: 400, backoff_base_secs: 60.0, backoff_max_secs: 3600.0, max_throttles: 3, max_wait_secs: 120.0 }
+    }
+}
+
+impl CollectConfig {
+    /// A `collect:` section from YAML, validated (for tests and tools).
+    pub fn parse_for_test(yaml: &str) -> CollectConfig {
+        let c: CollectConfig = serde_yaml::from_str(yaml).expect("collect yaml");
+        c.validate().expect("valid collect config");
+        c
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let at = |m: &str| Error::msg(format!("collect: {m}"));
+        let r = &self.rate;
+        if self.user_agent.trim().is_empty() || self.user_agent.contains(['\r', '\n']) {
+            return Err(at("user_agent must be one non-empty line"));
+        }
+        if self.timeout_secs < 1 || self.max_bytes < 1 || self.content_types.is_empty() {
+            return Err(at("timeout_secs and max_bytes must be at least 1, content_types must not be empty"));
+        }
+        if !(r.min_interval_secs >= 0.0 && r.jitter_secs >= 0.0 && r.backoff_base_secs > 0.0 && r.backoff_max_secs >= r.backoff_base_secs && r.max_wait_secs >= 0.0) || r.per_hour < 1 || r.per_day < 1
+        {
+            return Err(at("rate: intervals ≥ 0, backoff_base_secs > 0, backoff_max_secs ≥ backoff_base_secs, per_hour and per_day ≥ 1"));
+        }
+        for (i, rule) in self.rules.iter().enumerate() {
+            let at = |m: &str| Error::msg(format!("collect.rules[{i}]: {m}"));
+            if rule.hosts.is_empty() || rule.hosts.iter().any(|h| h.trim().is_empty() || h.contains('/')) {
+                return Err(at("hosts must be host patterns like example.com or *.example.com"));
+            }
+            match (rule.fetcher.as_str(), &rule.exec) {
+                ("http", None) => {}
+                ("http", Some(_)) => return Err(at("exec is only for fetcher: exec")),
+                ("exec", Some(argv)) => {
+                    let first = argv.first().map(String::as_str).unwrap_or("");
+                    if first.is_empty() {
+                        return Err(at("exec must start with an interpreter or a binary"));
+                    }
+                    if looks_like_script(first) {
+                        return Err(at(&format!("exec[0] {first:?} is a script, which would run through its shebang; start exec with its interpreter")));
+                    }
+                }
+                ("exec", None) => return Err(at("fetcher exec needs exec: [argv]")),
+                (f, _) => return Err(at(&format!("unknown fetcher {f:?} (known: http, exec)"))),
+            }
+            if rule.timeout_secs < 1 {
+                return Err(at("timeout_secs must be at least 1"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The rule serving `host` (lower case), if any.
+    pub fn rule_for(&self, host: &str) -> Option<&CollectRule> {
+        self.rules.iter().find(|r| r.hosts.iter().any(|p| host_matches(p, host)))
+    }
+}
+
+/// `example.com` matches that host only; `*.example.com` matches the domain and its subdomains.
+pub fn host_matches(pattern: &str, host: &str) -> bool {
+    let (p, h) = (pattern.trim().to_ascii_lowercase(), host.to_ascii_lowercase());
+    match p.strip_prefix("*.") {
+        Some(dom) => h == dom || h.ends_with(&format!(".{dom}")),
+        None => h == p,
+    }
 }
 
 /// One provider: either an external program (`exec`, the contract-v1 protocol) or a built-in one (`builtin`).
@@ -255,6 +399,7 @@ impl DiscoveryConfig {
             }
             check(p.timeout_secs >= 1 && p.items_per_page >= 1 && p.window_days >= 1, &format!("providers.{name}: timeout_secs, items_per_page and window_days must be at least 1"))?;
         }
+        self.collect.validate()?;
         let s = &self.selection;
         check((0.0..=1.0).contains(&s.tau_lo) && s.tau_lo < s.tau_hi && s.tau_hi <= 1.0, "selection: need 0 ≤ tau_lo < tau_hi ≤ 1")?;
         check(s.tau_hi_min <= s.tau_hi && s.tau_hi <= s.tau_hi_max && s.tau_hi_max <= 1.0, "selection: need tau_hi_min ≤ tau_hi ≤ tau_hi_max ≤ 1")?;
@@ -477,6 +622,16 @@ scheduler:
   retire_floor: 0.05
   new_topic_min_count: 5
   new_topic_window_days: 14
+
+# `ks collect`: fetchers by host. Without rules every URL goes to the built-in HTTPS fetcher (robots.txt respected,
+# per-host rate limits). Defaults are shown; see docs/collect.md.
+# collect:
+#   out: articles
+#   rate: {min_interval_secs: 5, jitter_secs: 3, per_hour: 60, per_day: 400}
+#   rules:
+#     - hosts: ["*.medium.com"]
+#       fetcher: exec
+#       exec: [python3, /path/to/medium_fetcher.py]
 "#;
 
 /// The `topics.yaml` that `ks discover init` writes: one example topic to edit.

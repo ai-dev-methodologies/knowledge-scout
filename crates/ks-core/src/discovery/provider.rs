@@ -197,55 +197,77 @@ enum Ended {
     TooMuch,
 }
 
+/// What an external program printed and how it ended.
+pub(crate) struct ExecRun {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// `None`: killed by a signal.
+    pub code: Option<i32>,
+}
+
+/// Run `argv` with `input` on stdin, in its own process group, under the timeout and the stdout cap described at
+/// [`ExecProvider`]. Shared by the discovery providers and the `ks collect` exec fetchers. `Err` carries the
+/// failure detail (cannot start, timeout, too much output, an I/O error).
+pub(crate) fn run_exec(argv: &[String], cwd: Option<&std::path::Path>, timeout: std::time::Duration, input: &[u8]) -> Result<ExecRun, String> {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let Some((prog, args)) = argv.split_first() else { return Err("empty exec".into()) };
+    let mut cmd = Command::new(prog);
+    cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    // a provider needs no Redis access, and KS_REDIS_URL carries the password: anything naming Redis stays here
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().to_ascii_uppercase().contains("REDIS") {
+            cmd.env_remove(k);
+        }
+    }
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    let mut child = cmd.spawn().map_err(|e| format!("cannot start {prog}: {e}"))?;
+    // the request is a few hundred bytes: it fits the pipe buffer, so writing before reading cannot block. A
+    // provider that exits without reading it closes the pipe (EPIPE), which is not an error here.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    let (mut stdout, mut stderr) = (vec![], vec![]);
+    let out = child.stdout.take().expect("piped");
+    let err = child.stderr.take().expect("piped");
+    let ended = read_output(child.id() as i32, out, err, deadline, &mut stdout, &mut stderr);
+    // the pipes are closed by now. The provider is not reaped yet, so its process group id still names its group:
+    // kill what is left of the group, then reap the provider
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    if !matches!(ended, Ok(Ended::Done)) {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    let status = match (ended, status) {
+        (Ok(Ended::Done), Ok(s)) => s,
+        (Ok(Ended::Timeout), _) => return Err(format!("timeout after {} s", timeout.as_secs())),
+        (Ok(Ended::TooMuch), _) => return Err(format!("protocol: more than {MAX_STDOUT} bytes on stdout")),
+        (Err(e), _) | (_, Err(e)) => return Err(format!("running {prog}: {e}")),
+    };
+    Ok(ExecRun { stdout, stderr, code: status.code() })
+}
+
+/// The last non-empty stderr line, cut to 300 characters.
+pub(crate) fn stderr_last(stderr: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(stderr).lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.chars().take(300).collect())
+}
+
 impl Provider for ExecProvider {
     fn poll(&mut self, req: &PollRequest) -> PollResult {
-        use std::io::Write;
-        use std::os::unix::process::CommandExt;
-        use std::process::{Command, Stdio};
-        let Some((prog, args)) = self.argv.split_first() else { return failed("empty exec".into()) };
-        let mut cmd = Command::new(prog);
-        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-        // a provider needs no Redis access, and KS_REDIS_URL carries the password: anything naming Redis stays here
-        for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().to_ascii_uppercase().contains("REDIS") {
-                cmd.env_remove(k);
-            }
-        }
-        if let Some(d) = &self.cwd {
-            cmd.current_dir(d);
-        }
-        let deadline = std::time::Instant::now() + self.timeout;
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => return failed(format!("cannot start {prog}: {e}")),
+        let input = format!("{}\n", serde_json::to_string(req).expect("request serializes"));
+        let run = match run_exec(&self.argv, self.cwd.as_deref(), self.timeout, input.as_bytes()) {
+            Ok(r) => r,
+            Err(d) => return failed(d),
         };
-        // the request is a few hundred bytes: it fits the pipe buffer, so writing before reading cannot block. A
-        // provider that exits without reading it closes the pipe (EPIPE), which is not an error here.
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(format!("{}\n", serde_json::to_string(req).expect("request serializes")).as_bytes());
-        }
-        let (mut stdout, mut stderr) = (vec![], vec![]);
-        let out = child.stdout.take().expect("piped");
-        let err = child.stderr.take().expect("piped");
-        let ended = read_output(child.id() as i32, out, err, deadline, &mut stdout, &mut stderr);
-        // the pipes are closed by now. The provider is not reaped yet, so its process group id still names its group:
-        // kill what is left of the group, then reap the provider
-        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-        if !matches!(ended, Ok(Ended::Done)) {
-            let _ = child.kill();
-        }
-        let status = child.wait();
-        let status = match (ended, status) {
-            (Ok(Ended::Done), Ok(s)) => s,
-            (Ok(Ended::Timeout), _) => return failed(format!("timeout after {} s", self.timeout.as_secs())),
-            (Ok(Ended::TooMuch), _) => return failed(format!("protocol: more than {MAX_STDOUT} bytes on stdout")),
-            (Err(e), _) | (_, Err(e)) => return failed(format!("running {prog}: {e}")),
-        };
-        let Ok(text) = String::from_utf8(stdout) else { return failed("protocol: stdout is not UTF-8".into()) };
-        let mut r = parse_output(&text, status.code());
+        let Ok(text) = String::from_utf8(run.stdout) else { return failed("protocol: stdout is not UTF-8".into()) };
+        let mut r = parse_output(&text, run.code);
         if let Some((Stop::Failed, detail)) = &mut r.stop {
-            if let Some(last) = String::from_utf8_lossy(&stderr).lines().rev().find(|l| !l.trim().is_empty()) {
-                detail.push_str(&format!("; stderr: {}", last.chars().take(300).collect::<String>()));
+            if let Some(last) = stderr_last(&run.stderr) {
+                detail.push_str(&format!("; stderr: {last}"));
             }
         }
         r
@@ -273,7 +295,7 @@ fn exited(pid: i32) -> std::io::Result<bool> {
 }
 
 /// Read stdout (all of it) and stderr (its last `STDERR_TAIL` bytes) until the provider `pid` has exited and stdout
-/// is at EOF, or until `deadline`. Both pipes are drained the whole time, so a provider never blocks on a full pipe
+/// is at EOF or drained (nothing more to read once it exited), or until `deadline`. Both pipes are drained the whole time, so a provider never blocks on a full pipe
 /// or writes into a closed one. When the provider exits, its process group is killed: a helper it left behind cannot
 /// keep the pipes open.
 fn read_output(pid: i32, out: std::process::ChildStdout, err: std::process::ChildStderr, deadline: std::time::Instant, stdout: &mut Vec<u8>, stderr: &mut Vec<u8>) -> std::io::Result<Ended> {
@@ -304,12 +326,18 @@ fn read_output(pid: i32, out: std::process::ChildStdout, err: std::process::Chil
             std::thread::sleep(std::time::Duration::from_millis(wait_ms as u64));
             continue;
         }
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) } < 0 {
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) };
+        if ready < 0 {
             let e = std::io::Error::last_os_error();
             if e.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(e);
+        }
+        if ready == 0 && gone {
+            // the provider has exited, so everything it wrote is already in the pipes, and they are drained: a helper
+            // that left the process group and still holds a pipe open cannot hold the result back until the timeout
+            return Ok(Ended::Done);
         }
         for f in fds.iter().filter(|f| f.revents != 0) {
             // poll said readable or hung up: one read returns what is there without blocking, 0 at EOF
