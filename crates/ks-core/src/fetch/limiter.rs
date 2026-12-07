@@ -124,6 +124,18 @@ impl Limiter {
         h.blocked_until
     }
 
+    /// Undo a clock that jumped forward and came back: request times in the future are dropped, and `next_at` and
+    /// `blocked_until` are clamped to the most this config could have set from `now` (one interval plus jitter, the
+    /// longest backoff). The clamp is stored, so it expires like any wait. Returns whether anything changed.
+    pub fn repair(&mut self, host: &str, now: Ms, cfg: &RateConfig) -> bool {
+        let Some(h) = self.hosts.get_mut(host) else { return false };
+        let before = (h.requests.len(), h.next_at, h.blocked_until);
+        h.requests.retain(|&t| t <= now);
+        h.next_at = h.next_at.min(now + ms(cfg.min_interval_secs) + ms(cfg.jitter_secs));
+        h.blocked_until = h.blocked_until.min(now + ms(cfg.backoff_max_secs));
+        before != (h.requests.len(), h.next_at, h.blocked_until)
+    }
+
     /// A normal answer: the run of throttles ends.
     pub fn record_ok(&mut self, host: &str) {
         if let Some(h) = self.hosts.get_mut(host) {
@@ -169,6 +181,25 @@ mod tests {
     const S: Ms = 1000;
     fn cfg() -> RateConfig {
         RateConfig { min_interval_secs: 5.0, jitter_secs: 3.0, per_hour: 3, per_day: 5, backoff_base_secs: 60.0, backoff_max_secs: 200.0, max_throttles: 2, max_wait_secs: 120.0 }
+    }
+
+    #[test]
+    fn times_left_in_the_future_by_a_clock_jump_are_clamped_once_and_then_expire() {
+        let year: Ms = 365 * 86_400 * S;
+        let now: Ms = 1_800_000_000 * S;
+        let mut l = Limiter::default();
+        l.hosts.insert("h".into(), HostState { next_at: now + year, requests: vec![now + year; 5], blocked_until: now + year, throttles: 2, stop: None });
+        assert!(l.repair("h", now, &cfg()), "something was clamped");
+        let h = &l.hosts["h"];
+        assert!(h.requests.is_empty(), "requests from the future do not fill the caps");
+        assert_eq!((h.next_at, h.blocked_until), (now + 8 * S, now + 200 * S), "at most one interval plus jitter, one longest backoff");
+        assert!(!l.repair("h", now + 100 * S, &cfg()), "a clamped time is not pushed forward again");
+        assert_eq!(l.check("h", now + 201 * S, &cfg()), Verdict::Go, "and it expires");
+        // ordinary state is left alone
+        let mut ok = Limiter::default();
+        ok.record_request("h", now, 0, &cfg());
+        ok.record_throttle("h", now, &cfg());
+        assert!(!ok.repair("h", now, &cfg()));
     }
 
     #[test]

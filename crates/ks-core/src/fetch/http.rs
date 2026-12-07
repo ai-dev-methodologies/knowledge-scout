@@ -112,6 +112,9 @@ impl HttpFetcher {
     /// Wait until the host may be requested, then book the request. `Err`: the wait is longer than a run may sleep.
     fn acquire(&mut self, key: &str) -> std::result::Result<(), Outcome> {
         let rate = self.cfg.rate.clone();
+        if self.limiter.repair(key, self.clock.now_ms(), &rate) {
+            eprintln!("ks collect: {key}: times in the future in the limiter state (the clock jumped?) were clamped");
+        }
         loop {
             let now = self.clock.now_ms();
             match self.limiter.check(key, now, &rate) {
