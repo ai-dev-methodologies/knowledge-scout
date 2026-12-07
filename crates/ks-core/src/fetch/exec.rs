@@ -4,6 +4,7 @@
 //! stdin: `{"version":1,"op":"fetch","id","url","topic","out_path"}` (one line). The program writes the article to
 //! `out_path` (Markdown with the front matter of docs/collect.md) and prints one JSON line on stdout:
 //! `{"type":"result","event":"fetched|failed|noise|login_required|blocked","path"?,"sha256"?,"title"?,"detail"?}`.
+//! A `path` must be `out_path` itself (after resolving links and `..`), else the result is `failed`.
 //! Exit codes: 0 done (the result says how), 3 resumable stop (rate limit): the run stops using this plugin, the
 //! article stays pending; 4 blocked or signed out: the result's event is recorded and the run stops using this plugin. Anything else is a failure.
 use super::{FetchRequest, Fetcher, Outcome};
@@ -74,8 +75,15 @@ impl ExecFetcher {
                 let path = r.path.as_deref().map(PathBuf::from).unwrap_or_else(|| req.out_path.clone());
                 let path = if path.is_absolute() { path } else { self.cwd.clone().unwrap_or_default().join(path) };
                 let Ok(bytes) = std::fs::read(&path) else { return Outcome::Failed(format!("exec: reported fetched but {} cannot be read", path.display())) };
+                // the plugin may only report the file it was asked to write (no /etc/hosts, no `..` out of <out>)
+                let same = matches!((std::fs::canonicalize(&path), std::fs::canonicalize(&req.out_path)), (Ok(a), Ok(b)) if a == b);
+                if !same {
+                    return Outcome::Failed(format!("exec: reported {} as fetched, which is not the requested out_path {}", path.display(), req.out_path.display()));
+                }
                 let sha256 = r.sha256.filter(|s| !s.is_empty()).unwrap_or_else(|| hex::encode(Sha256::digest(&bytes)));
-                Outcome::Fetched { path, sha256, title: r.title }
+                // one line of plain text: no line breaks or control characters reach consumers that build front matter
+                let title = r.title.map(|t| t.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
+                Outcome::Fetched { path: req.out_path.clone(), sha256, title }
             }
             "failed" => Outcome::Failed(format!("exec: {detail}")),
             "noise" => Outcome::Noise(format!("exec: {detail}")),

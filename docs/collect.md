@@ -73,13 +73,13 @@ stdin, one JSON line:
 {"version":1,"op":"fetch","id":"0123456789abcdef","url":"https://…","topic":"agent-memory","out_path":"/abs/D/articles/agent-memory/0123456789abcdef.md"}
 ```
 
-The plugin writes the article to `out_path` (any path it reports in `path` also works, relative to `cwd`) and prints one JSON line on stdout; only the last non-empty line is read:
+The plugin writes the article to `out_path` and prints one JSON line on stdout; only the last non-empty line is read:
 
 ```json
 {"type":"result","event":"fetched","path":"optional","sha256":"optional","title":"optional","detail":"optional"}
 ```
 
-`event` is `fetched`, `failed`, `noise`, `login_required` or `blocked`. For `fetched` the file must exist (`sha256` is computed from the file when omitted).
+`event` is `fetched`, `failed`, `noise`, `login_required` or `blocked`. For `fetched` the file must exist (`sha256` is computed from the file when omitted). A reported `path` (relative to `cwd`) must be `out_path` itself after resolving links and `..`; any other file is a `failed` result, so a plugin cannot record `/etc/hosts` or a file outside `<out>` as an article. Line breaks and control characters in `title` are flattened to single spaces.
 
 | Exit code | Meaning | What ks does |
 |---|---|---|

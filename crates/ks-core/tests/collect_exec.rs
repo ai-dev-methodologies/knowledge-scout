@@ -58,6 +58,24 @@ fn fake_fetcher() -> i32 {
             1
         }
         "silent" => 0,
+        "escape" => {
+            say(json!({"type": "result", "event": "fetched", "path": "/etc/hosts"}));
+            0
+        }
+        "dotdot" => {
+            std::fs::create_dir_all(std::path::Path::new(out).parent().unwrap()).unwrap();
+            std::fs::write(out, "x").unwrap();
+            // <D>/articles/mem/../../collect-log.jsonl: exists and is readable, but is not out_path
+            let sneaky = format!("{}/../../collect-log.jsonl", std::path::Path::new(out).parent().unwrap().display());
+            say(json!({"type": "result", "event": "fetched", "path": sneaky}));
+            0
+        }
+        "title" => {
+            std::fs::create_dir_all(std::path::Path::new(out).parent().unwrap()).unwrap();
+            std::fs::write(out, "body").unwrap();
+            say(json!({"type": "result", "event": "fetched", "title": "t\n---\nevil: 1\u{0}\r"}));
+            0
+        }
         "sleep" => {
             std::thread::sleep(std::time::Duration::from_secs(30));
             0
@@ -117,6 +135,17 @@ fn the_exec_plugin_protocol_maps_to_events_and_stops() {
     let kinds: Vec<&str> = ev.iter().map(|e| e["event"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["fetched", "noise", "login_required", "failed", "failed", "failed"], "the rate stop (e4) wrote no event");
     assert_eq!((ev[0]["path"].as_str(), ev[0]["sha256"].as_str(), ev[0]["title"].as_str()), (Some("articles/mem/e1.md"), Some("feedface"), Some("From the plugin")));
+
+    // the plugin may only report the file it was asked to write
+    for (id, case) in [("x1", "escape"), ("x2", "dotdot")] {
+        let (it, _) = run(row(id, case));
+        assert_eq!(it.result, "failed", "{case}: {it:?}");
+        assert!(it.detail.as_deref().unwrap().contains("not the requested out_path"), "{it:?}");
+    }
+    let (it, _) = run(row("x3", "title"));
+    assert_eq!(it.result, "fetched", "{it:?}");
+    let last: Value = serde_json::from_str(std::fs::read_to_string(d.fetch_events()).unwrap().lines().last().unwrap()).unwrap();
+    assert_eq!(last["title"], "t --- evil: 1", "control characters and line breaks in a plugin title are flattened");
 
     // in a run, a signed-out plugin stops only itself: its other rows are deferred, an http row still goes on
     let mut col = Collector::new(&d, &c, Rc::new(SystemClock)).unwrap();
