@@ -127,8 +127,9 @@ impl HttpFetcher {
         let now = self.clock.now_ms();
         let jitter = self.clock.jitter_ms(ms(rate.jitter_secs));
         self.limiter.record_request(key, now, jitter, &rate);
-        self.save();
-        Ok(())
+        // the booking must be on disk before the request is sent: a request the next run does not know about would
+        // let it exceed the caps. A state that cannot be saved means no request (fail closed).
+        self.limiter.save(&self.state_path).map_err(|e| Outcome::RateStop { host: Some(key.to_string()), detail: format!("{key}: the limiter state cannot be saved, so no request is sent ({e})") })
     }
 
     fn send(&self, url: &Url, is_robots: bool) -> std::result::Result<Raw, SendError> {

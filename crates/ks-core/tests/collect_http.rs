@@ -678,3 +678,34 @@ fn a_cf_mitigated_challenge_header_is_a_throttle_whatever_the_body() {
     let rep = run(&d, &c, &clock, &[row("c1", s.url("/a"))]);
     assert_eq!((rep.blocked, rep.fetched), (1, 0), "{rep:#?}");
 }
+
+#[test]
+fn each_request_is_booked_on_disk_before_it_is_sent() {
+    let d = tmp();
+    let state_path = d.collect_state();
+    let seen = Arc::new(Mutex::new(vec![]));
+    let seen2 = seen.clone();
+    let s = Server::start(move |r| {
+        // what a crash right now would leave: the state file must already hold this request
+        let st: Value = serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap_or_else(|_| "{}".into())).unwrap();
+        let n = st["hosts"].as_object().and_then(|h| h.values().next()).map_or(0, |h| h["requests"].as_array().unwrap().len());
+        seen2.lock().unwrap().push((r.path.clone(), n));
+        robots_404(r).unwrap_or_else(|| html(&article("T")))
+    });
+    let clock = FakeClock::new();
+    let rep = run(&d, &cfg(), &clock, &[row("a", s.url("/a")), row("b", s.url("/b"))]);
+    assert_eq!(rep.fetched, 2);
+    assert_eq!(*seen.lock().unwrap(), [("/robots.txt".to_string(), 1), ("/a".into(), 2), ("/b".into(), 3)]);
+}
+
+#[test]
+fn a_limiter_state_that_cannot_be_saved_means_no_request_is_sent() {
+    let s = Server::start(|r| robots_404(r).unwrap_or_else(|| html(&article("T"))));
+    let (d, clock) = (tmp(), FakeClock::new());
+    std::fs::create_dir_all(d.collect_state().with_extension("json.tmp")).unwrap(); // the temporary file cannot be written
+    let rep = run(&d, &cfg(), &clock, &[row("a", s.url("/a"))]);
+    assert_eq!((rep.fetched, rep.items[0].result.as_str()), (0, "rate_stop"), "{rep:#?}");
+    assert!(rep.items[0].detail.as_deref().unwrap().contains("cannot be saved"), "{rep:#?}");
+    assert!(s.log.lock().unwrap().is_empty(), "an unrecorded request would bypass the caps next run");
+    assert!(rows(d.fetch_events()).is_empty());
+}

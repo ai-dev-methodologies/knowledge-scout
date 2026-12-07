@@ -146,12 +146,20 @@ impl Limiter {
         }
     }
 
-    /// Written to a temporary file and renamed, so a kill never leaves half a state.
+    /// Written to a temporary file, synced, and renamed (then the directory is synced), so neither a kill nor a power
+    /// loss leaves half a state or an empty file.
     pub fn save(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
         let tmp = path.with_extension("json.tmp");
         let io = |e: std::io::Error| Error::msg(format!("{}: {e}", path.display()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).expect("state serializes")).map_err(io)?;
-        std::fs::rename(&tmp, path).map_err(io)
+        let mut f = std::fs::File::create(&tmp).map_err(io)?;
+        f.write_all(&serde_json::to_vec_pretty(self).expect("state serializes")).map_err(io)?;
+        f.sync_all().map_err(io)?;
+        std::fs::rename(&tmp, path).map_err(io)?;
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(io)?;
+        }
+        Ok(())
     }
 }
 
