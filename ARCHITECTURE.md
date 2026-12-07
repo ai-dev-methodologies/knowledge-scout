@@ -43,11 +43,7 @@ Describe a task and this tool finds **prioritized candidates** in the technical 
 ## 3. Search flow (the method chosen by evaluation, 2026-11-10)
 
 1. **Query interpretation** (session model): extract vocabulary terms and Korean problem phrases from the task description.
-2. **Candidate collection** (`ks_search`): sort in the following order and keep the top 40.
-   1. Number of matched terms
-   2. Number of text matches
-   3. Rare terms
-   4. id
+2. **Candidate collection** (`ks_search`): score every card that matches and keep the top 40. A query without explicit terms is split into words; Korean particles are stripped from them (`Redis로` -> `redis`, at most two and the second only after 에서/으로/로/에/와/과/들/만, never leaving fewer than two characters or after a 하/되 verb stem, and never past a word the vocabulary knows: `재시도를` -> `재시도`), and runs of up to five words that spell a vocabulary term resolve to it (`claude code` -> `claude-code`, longest match first, so `claude` is not added too). The score is BM25 without length normalization: each matched term and each query word found in the card's text adds its IDF over the searchable cards, a word's occurrences saturate (k1 1.2), and an occurrence in the title counts 1.5 times. So a card whose title spells the query outranks one that only shares a term. With explicit `terms` (the `ks_search` flow and the novelty score of `ks discover`) the score is multiplied by the share of the given terms the card matched, by its vocabulary term or its text: each given term is both, so without this a card that carries one term and also spells it would outrank a card that carries three. A query text is not weighted this way. A query word that more than a tenth of the searchable cards (and more than 1,000 of them) contain is common: it still adds to the score, but a card that matches nothing else is not a candidate, unless the query has nothing else; the Redis backend counts such a word instead of fetching its cards. A word that is only a particle (`에서는` -> `에서`) is not a query word. Ties: more matched terms, more text matches, the rarest matched term, card_key. The result still lists the evidence per card (`matched_terms`, `text_hits`).
 
    The result also reports the search scope (`l1_cards`: the number of cards searched). Query terms that are not in the vocabulary are returned in `unknown_terms`, so a term missing from the vocabulary does not silently produce 0 results.
 
@@ -159,7 +155,7 @@ cards ──▶ validate ──▶ write idx:v2:T2 ──▶ count check ──�
 
 **Schema check.** The meta records `schema_version` (2 in this release). `ks search` and `ks_get` refuse an index built for another version, such as one written by ks 0.3.0 (schema 1: one `<prefix>idx` over `<prefix>card:<id>`), and print the rebuild command. The first rebuild by the new version removes the old `<prefix>idx` and `<prefix>card:*` keys. API keys (`<prefix>auth:*`) and the application stream are not touched.
 
-**Measuring quality.** `ks eval --golden <file> --data <dir>` reads the same index and prints recall@k, MRR and nDCG@10 for each golden query and as a macro average, with the latency of the search call. `--baseline <report.json>` compares with an earlier `--format json` report and exits 1 when a macro metric fell by more than `--tolerance` (default 0.02). It refuses a baseline made for another engine, another `k`, or another golden file. The public sample's baseline is recall@10 0.950, MRR 0.933 and nDCG@10 0.938 over 40 queries, and the CI job `eval` rebuilds the sample index and runs this comparison on every push. See [docs/eval.md](docs/eval.md).
+**Measuring quality.** `ks eval --golden <file> --data <dir>` reads the same index and prints recall@k, MRR and nDCG@10 for each golden query and as a macro average, with the latency of the search call. `--baseline <report.json>` compares with an earlier `--format json` report and exits 1 when a macro metric fell by more than `--tolerance` (default 0.02). It refuses a baseline made for another engine, another `k`, or another golden file. The public sample's baseline is recall@10 0.950, MRR 0.950 and nDCG@10 0.950 over 40 queries, and the CI job `eval` rebuilds the sample index and runs this comparison on every push. See [docs/eval.md](docs/eval.md).
 
 ## 11. Discovery
 

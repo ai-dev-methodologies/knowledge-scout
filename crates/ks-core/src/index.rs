@@ -8,7 +8,10 @@
 //! * text terms: `text.contains(term)` is a substring test, so every letter/digit run ("piece") of the term must
 //!   occur inside one Redis token. Each piece becomes an infix query `*piece*` over the TEXT fields, which are
 //!   indexed with STOPWORDS 0, NOSTEM and WITHSUFFIXTRIE. A term with no piece of 2+ characters (`x`, `++`) can
-//!   match anywhere, so every eligible card is fetched.
+//!   match anywhere, so every eligible card is fetched;
+//! * except common text terms (`collect::common_terms`): every countable term (one piece) is counted first, in one
+//!   pipelined round trip, and a common one gets no clause. Its count is the exact number of cards containing it, and
+//!   `rank_entries` uses it, so the score and the dropping of cards only it matches are the same as on the file backend.
 //!
 //! The Rust matcher then re-checks every candidate, so extra candidates cost time but never change the output.
 //!
@@ -31,7 +34,7 @@
 //! fails before the switch removes its own build and the old one keeps serving. Index schema 1 (ks 0.3.0 and earlier:
 //! one index `<P>idx` over `<P>card:<id>`, rebuilt in place) is refused by `check_fresh` and removed by the next rebuild.
 use crate::card::Card;
-use crate::collect::{card_terms, md_paths, query_terms, rank_entries, unknown_terms, Entry, Found, Query, QueryTerms, Ranking, NON_WORD};
+use crate::collect::{card_terms, common_terms, countable, md_paths, query_terms, rank_entries, unknown_terms, Entry, Found, Query, QueryTerms, Ranking, NON_WORD};
 use crate::vocab::Vocab;
 use crate::{Error, Result};
 use redis::{Connection, Value};
@@ -266,19 +269,25 @@ pub fn escape_tag(s: &str) -> String {
     out
 }
 
-/// The Redis query that fetches a superset of the cards matching `t` (see the module docs), or None when the query
-/// has no terms at all.
-pub fn candidate_query(t: &QueryTerms) -> Option<String> {
+/// The Redis clause that matches every card whose text contains `term` (and maybe more), or None when the term has no
+/// piece of two or more characters and can match anywhere.
+fn text_clause(term: &str) -> Option<String> {
+    let pieces: Vec<String> = NON_WORD.split(term).filter(|p| p.chars().count() >= 2).map(|p| format!("*{p}*")).collect();
+    (!pieces.is_empty()).then(|| format!("@{}:({})", TEXT_FIELDS.join("|"), pieces.join(" ")))
+}
+
+/// The Redis query that fetches a superset of the candidate cards of `t` (see the module docs), or None when the query
+/// has no terms at all. The `common` text terms (`collect::common_terms`) get no clause: they are counted, not fetched.
+pub fn candidate_query(t: &QueryTerms, common: &HashMap<String, usize>) -> Option<String> {
     let mut clauses: Vec<String> = vec![];
     if !t.canon.is_empty() {
         clauses.push(format!("@terms:{{{}}}", t.canon.iter().map(|c| escape_tag(c)).collect::<Vec<_>>().join("|")));
     }
-    for term in &t.text_terms {
-        let pieces: Vec<String> = NON_WORD.split(term).filter(|p| p.chars().count() >= 2).map(|p| format!("*{p}*")).collect();
-        if pieces.is_empty() {
-            return Some("@eligible:{1}".to_string());
+    for term in t.text_terms.iter().filter(|w| !common.contains_key(*w)) {
+        match text_clause(term) {
+            Some(c) => clauses.push(c),
+            None => return Some("@eligible:{1}".to_string()),
         }
-        clauses.push(format!("@{}:({})", TEXT_FIELDS.join("|"), pieces.join(" ")));
     }
     if clauses.is_empty() {
         return None;
@@ -713,6 +722,25 @@ impl Index {
         Ok(self.search_cmd(b, query, 0, 0)?.0)
     }
 
+    /// `count` of several queries in one round trip.
+    fn counts(&mut self, b: &Build, queries: &[String]) -> Result<Vec<usize>> {
+        if queries.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut p = redis::pipe();
+        for q in queries {
+            p.cmd("FT.SEARCH").arg(&b.index).arg(q).arg("NOCONTENT").arg("LIMIT").arg(0).arg(0).arg("DIALECT").arg(2);
+        }
+        let replies: Vec<Vec<Value>> = p.query(&mut self.con).map_err(|e| if e.to_string().to_lowercase().contains("index not found") { missing_index() } else { rerr(e) })?;
+        replies
+            .iter()
+            .map(|r| match r.first() {
+                Some(Value::Int(n)) => Ok(*n as usize),
+                _ => Err(Error::msg("redis: unexpected FT.SEARCH reply")),
+            })
+            .collect()
+    }
+
     fn fetch_cards(&mut self, b: &Build, ids: &[String]) -> Result<Vec<Card>> {
         let mut out = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(BATCH) {
@@ -758,9 +786,19 @@ impl Index {
     fn search_in(&mut self, b: &Build, vocab: &Vocab, queries: &[Query], limit: usize) -> Result<Vec<Ranking>> {
         self.ensure_search_config()?;
         let terms: Vec<QueryTerms> = queries.iter().map(|q| query_terms(q, vocab)).collect();
+        let l1_cards = self.count(b, "@eligible:{1}")?;
+        let mut countables: Vec<&str> = vec![];
+        for w in terms.iter().flat_map(|t| &t.text_terms) {
+            if countable(w) && !countables.contains(&w.as_str()) {
+                countables.push(w);
+            }
+        }
+        let clauses: Vec<String> = countables.iter().map(|w| format!("@eligible:{{1}} {}", text_clause(w).expect("a countable term has a piece"))).collect();
+        let pool_df: HashMap<&str, usize> = countables.iter().copied().zip(self.counts(b, &clauses)?).collect();
+        let common: Vec<HashMap<String, usize>> = terms.iter().map(|t| common_terms(t, l1_cards, &|w| pool_df.get(w).copied())).collect();
         let mut ids_per_query: Vec<Vec<String>> = vec![];
-        for t in &terms {
-            ids_per_query.push(match candidate_query(t) {
+        for (t, c) in terms.iter().zip(&common) {
+            ids_per_query.push(match candidate_query(t, c) {
                 Some(q) => self.candidate_ids(b, &q)?,
                 None => vec![],
             });
@@ -783,14 +821,14 @@ impl Index {
                 df.insert(t.clone(), n);
             }
         }
-        let l1_cards = self.count(b, "@eligible:{1}")?;
         Ok(queries
             .iter()
             .zip(&terms)
             .zip(&ids_per_query)
-            .map(|((q, t), ids)| {
+            .zip(&common)
+            .map(|(((q, t), ids), c)| {
                 let subset: Vec<&Entry> = ids.iter().filter_map(|id| by_id.get(id.as_str()).map(|&i| &entries[i])).collect();
-                let found: Vec<Found> = rank_entries(&subset, t, limit, &|term| df.get(term).copied().unwrap_or(0));
+                let found: Vec<Found> = rank_entries(&subset, t, l1_cards, limit, &|term| df.get(term).copied().unwrap_or(0), c);
                 Ranking { qid: q.qid.clone(), l1_cards, found, unknown_terms: unknown_terms(t, vocab) }
             })
             .collect())

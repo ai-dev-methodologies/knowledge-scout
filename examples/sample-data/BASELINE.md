@@ -6,14 +6,14 @@ Engine `lexical`, 40 queries, k=10, golden sha256 `2c1f17dae177`.
 
 | mrr | ndcg@10 | recall@10 |
 | --- | --- | --- |
-| 0.9333 | 0.9375 | 0.9500 |
+| 0.9500 | 0.9500 | 0.9500 |
 
 | type | queries | mrr | ndcg@10 | recall@10 |
 | --- | --- | --- | --- | --- |
 | concept | 5 | 1.0000 | 1.0000 | 1.0000 |
 | cross-lingual | 3 | 0.3333 | 0.3333 | 0.3333 |
 | english | 9 | 1.0000 | 1.0000 | 1.0000 |
-| hard-negative | 4 | 0.8333 | 0.8750 | 1.0000 |
+| hard-negative | 4 | 1.0000 | 1.0000 | 1.0000 |
 | korean | 10 | 1.0000 | 1.0000 | 1.0000 |
 | multi-term | 4 | 1.0000 | 1.0000 | 1.0000 |
 | title | 5 | 1.0000 | 1.0000 | 1.0000 |
@@ -56,7 +56,7 @@ Engine `lexical`, 40 queries, k=10, golden sha256 `2c1f17dae177`.
 | H01 | hard-negative | 1 | 1.0000 | 1.0000 | 1.0000 |
 | H02 | hard-negative | 1 | 1.0000 | 1.0000 | 1.0000 |
 | H03 | hard-negative | 1 | 1.0000 | 1.0000 | 1.0000 |
-| H04 | hard-negative | 3 | 0.3333 | 0.5000 | 1.0000 |
+| H04 | hard-negative | 1 | 1.0000 | 1.0000 | 1.0000 |
 | X01 | cross-lingual | - | 0.0000 | 0.0000 | 0.0000 |
 | X02 | cross-lingual | - | 0.0000 | 0.0000 | 0.0000 |
 | X03 | cross-lingual | 1 | 1.0000 | 1.0000 | 1.0000 |
