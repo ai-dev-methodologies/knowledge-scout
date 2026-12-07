@@ -1,0 +1,288 @@
+//! The built-in `http` fetcher: public pages over HTTPS, politely.
+//!
+//! Every request (robots.txt, each redirect hop, the page) first passes the persistent limiter of its host. robots.txt
+//! is read once per host and run; a disallowed URL is a recorded skip and is never requested. A 429, 403 or challenge
+//! page backs the host off exponentially (bounded); when that repeats, or the wait is longer than the run may sleep,
+//! the run stops and the limiter file remembers the backoff, so the next run resumes politely. Redirects are followed
+//! by hand (capped), so each hop is limited and checked against robots.txt too. Nothing here logs in or gets round a
+//! wall: a 401/402 or a redirect to a login page is `login_required`.
+use super::extract::{extract, front_matter, Meta};
+use super::limiter::{Limiter, Verdict};
+use super::robots::{product_token, Robots};
+use super::{Clock, FetchRequest, Fetcher, Outcome};
+use crate::discovery::canonical::canonical_url;
+use crate::discovery::clock::format_ts;
+use crate::discovery::config::CollectConfig;
+use crate::Result;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+use url::Url;
+
+const ROBOTS_MAX: u64 = 512 << 10;
+const ERROR_BODY_MAX: u64 = 64 << 10;
+const CHALLENGE_BODY_MAX: usize = 20_000;
+const CHALLENGE_MARKERS: &[&str] = &["just a moment...", "attention required! | cloudflare", "g-recaptcha", "cf-challenge", "verify you are human", "unusual traffic from your computer"];
+
+pub struct HttpFetcher {
+    cfg: CollectConfig,
+    limiter: Limiter,
+    state_path: PathBuf,
+    clock: Rc<dyn Clock>,
+    robots: HashMap<String, Robots>,
+    agent: ureq::Agent,
+    token: String,
+}
+
+struct Raw {
+    status: u16,
+    location: Option<String>,
+    content_type: Option<String>,
+    cf_mitigated: bool,
+    body: Vec<u8>,
+    /// Why the body was not read (wrong content type, too large).
+    refused: Option<String>,
+}
+
+/// `host` or `host:port` (a non-default port): the unit a limiter and robots.txt apply to.
+pub fn host_key(u: &Url) -> String {
+    let h = u.host_str().unwrap_or("").to_ascii_lowercase();
+    match u.port() {
+        Some(p) => format!("{h}:{p}"),
+        None => h,
+    }
+}
+
+fn ms(secs: f64) -> i64 {
+    (secs * 1000.0).round() as i64
+}
+
+impl HttpFetcher {
+    /// Loads the limiter state from `state_path` (a damaged file is an error, never reset silently).
+    pub fn new(cfg: CollectConfig, state_path: &Path, clock: Rc<dyn Clock>) -> Result<HttpFetcher> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(cfg.timeout_secs)))
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .http_status_as_error(false)
+            .proxy(None)
+            .user_agent(cfg.user_agent.clone())
+            .build()
+            .into();
+        let token = product_token(&cfg.user_agent);
+        Ok(HttpFetcher { limiter: Limiter::load(state_path)?, state_path: state_path.to_path_buf(), cfg, clock, robots: HashMap::new(), agent, token })
+    }
+
+    pub fn limiter(&self) -> &Limiter {
+        &self.limiter
+    }
+
+    fn save(&self) {
+        // a failed save only loses spacing information for the next run; the fetch itself is not undone
+        if let Err(e) = self.limiter.save(&self.state_path) {
+            eprintln!("ks collect: {e}");
+        }
+    }
+
+    /// Wait until the host may be requested, then book the request. `Err`: the wait is longer than a run may sleep.
+    fn acquire(&mut self, key: &str) -> std::result::Result<(), Outcome> {
+        let rate = self.cfg.rate.clone();
+        loop {
+            let now = self.clock.now_ms();
+            match self.limiter.check(key, now, &rate) {
+                Verdict::Go => break,
+                Verdict::Wait(t, why) => {
+                    if t - now > ms(rate.max_wait_secs) {
+                        return Err(Outcome::RateStop(format!("{key}: {} until {}", why.as_str(), format_ts(t / 1000))));
+                    }
+                    self.clock.sleep_ms(t - now);
+                }
+            }
+        }
+        let now = self.clock.now_ms();
+        let jitter = self.clock.jitter_ms(ms(rate.jitter_secs));
+        self.limiter.record_request(key, now, jitter, &rate);
+        self.save();
+        Ok(())
+    }
+
+    fn send(&self, url: &Url, is_robots: bool) -> std::result::Result<Raw, String> {
+        let mut resp = self.agent.get(url.as_str()).header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1").call().map_err(|e| format!("request failed: {e}"))?;
+        let status = resp.status().as_u16();
+        let header = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let content_type = header("content-type").map(|c| c.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+        let length = header("content-length").and_then(|l| l.trim().parse::<u64>().ok());
+        let mut raw = Raw {
+            status,
+            location: header("location"),
+            cf_mitigated: header("cf-mitigated").is_some_and(|v| v.eq_ignore_ascii_case("challenge")),
+            content_type: content_type.clone(),
+            body: vec![],
+            refused: None,
+        };
+        let limit = if is_robots { ROBOTS_MAX } else { self.cfg.max_bytes };
+        if (200..300).contains(&status) {
+            if !is_robots && !content_type.as_deref().is_some_and(|c| self.cfg.content_types.iter().any(|t| t.eq_ignore_ascii_case(c))) {
+                raw.refused = Some(format!("content-type {} is not accepted", content_type.as_deref().unwrap_or("(none)")));
+            } else if length.is_some_and(|l| l > limit) {
+                raw.refused = Some(format!("too large: content-length {} > {limit} bytes", length.unwrap_or(0)));
+            } else {
+                match resp.body_mut().with_config().limit(limit).read_to_vec() {
+                    Ok(b) => raw.body = b,
+                    Err(ureq::Error::BodyExceedsLimit(_)) => raw.refused = Some(format!("too large: more than {limit} bytes")),
+                    Err(e) => return Err(format!("reading the body failed: {e}")),
+                }
+            }
+        } else if status >= 400 {
+            raw.body = resp.body_mut().with_config().limit(ERROR_BODY_MAX).read_to_vec().unwrap_or_default();
+        }
+        Ok(raw)
+    }
+
+    /// One limited request, retried after a backoff while the host throttles. `Err`: the outcome that ends this URL.
+    fn request(&mut self, url: &Url, is_robots: bool) -> std::result::Result<Raw, Outcome> {
+        let key = host_key(url);
+        loop {
+            self.acquire(&key)?;
+            let raw = self.send(url, is_robots).map_err(Outcome::Failed)?;
+            if is_throttle(&raw) {
+                let now = self.clock.now_ms();
+                let until = self.limiter.record_throttle(&key, now, &self.cfg.rate);
+                self.save();
+                if self.limiter.hosts.get(&key).is_some_and(|h| h.throttles >= self.cfg.rate.max_throttles) {
+                    return Err(Outcome::Blocked(format!(
+                        "{key}: http {} (throttled or challenged {} times in a row); backing off until {}",
+                        raw.status,
+                        self.cfg.rate.max_throttles,
+                        format_ts(until / 1000)
+                    )));
+                }
+                continue;
+            }
+            self.limiter.record_ok(&key);
+            self.save();
+            return Ok(raw);
+        }
+    }
+
+    /// robots.txt of `url`'s host (read once), with up to 5 redirects.
+    fn robots_for(&mut self, url: &Url) -> std::result::Result<&Robots, Outcome> {
+        let key = host_key(url);
+        if !self.robots.contains_key(&key) {
+            let mut at = url.join("/robots.txt").map_err(|e| Outcome::Failed(e.to_string()))?;
+            let mut hops = 0;
+            let robots = loop {
+                let raw = self.request(&at, true)?;
+                match raw.status {
+                    200..=299 => break Robots::parse(&String::from_utf8_lossy(&raw.body), &self.token),
+                    300..=399 if hops < 5 && raw.location.is_some() => {
+                        hops += 1;
+                        at = at.join(raw.location.as_deref().unwrap_or("")).map_err(|e| Outcome::Failed(format!("robots.txt redirect: {e}")))?;
+                        if !self.scheme_ok(&at) {
+                            break Robots::deny_all();
+                        }
+                    }
+                    400..=499 => break Robots::allow_all(),
+                    // a server error or a redirect loop: unknown rules, so no fetching from this host in this run
+                    _ => break Robots::deny_all(),
+                }
+            };
+            self.robots.insert(key.clone(), robots);
+        }
+        Ok(&self.robots[&key])
+    }
+
+    fn scheme_ok(&self, u: &Url) -> bool {
+        u.scheme() == "https" || (u.scheme() == "http" && self.cfg.allow_http)
+    }
+
+    fn write(&self, req: &FetchRequest, final_url: &Url, html: &str) -> Outcome {
+        let x = extract(html, final_url);
+        if x.markdown.chars().count() < self.cfg.min_chars {
+            return Outcome::Noise(format!("only {} characters of text (minimum {})", x.markdown.chars().count(), self.cfg.min_chars));
+        }
+        let sha = hex::encode(Sha256::digest(x.markdown.as_bytes()));
+        let canonical = x.canonical.clone().or_else(|| canonical_url(final_url.as_str()));
+        let fetched_at = format_ts(self.clock.now_ms() / 1000);
+        let x = super::extract::Extracted { canonical, ..x };
+        let text = format!("{}\n{}\n", front_matter(&x, &Meta { url: &req.url, fetched_at: &fetched_at, sha256: &sha, fetcher: "http" }), x.markdown);
+        match write_atomic(&req.out_path, text.as_bytes()) {
+            Ok(()) => Outcome::Fetched { path: req.out_path.clone(), sha256: sha, title: x.title },
+            Err(e) => Outcome::Failed(format!("{}: {e}", req.out_path.display())),
+        }
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("md.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+fn is_throttle(raw: &Raw) -> bool {
+    if matches!(raw.status, 429 | 403) || raw.cf_mitigated {
+        return true;
+    }
+    let htmlish = raw.content_type.as_deref().is_none_or(|c| c.contains("html"));
+    if matches!(raw.status, 200 | 503) && htmlish && !raw.body.is_empty() && raw.body.len() < CHALLENGE_BODY_MAX {
+        let text = String::from_utf8_lossy(&raw.body).to_ascii_lowercase();
+        return CHALLENGE_MARKERS.iter().any(|m| text.contains(m));
+    }
+    false
+}
+
+fn is_login_path(u: &Url) -> bool {
+    let p = u.path().to_ascii_lowercase();
+    ["/login", "/signin", "/sign-in", "/sign_in", "/sso", "/accounts/login"].iter().any(|s| p.starts_with(s) || p.contains(&format!("{s}/")))
+}
+
+impl Fetcher for HttpFetcher {
+    fn name(&self) -> &str {
+        "http"
+    }
+
+    fn fetch(&mut self, req: &FetchRequest) -> Outcome {
+        let Ok(mut cur) = Url::parse(&req.url) else { return Outcome::Failed(format!("not a URL: {}", req.url)) };
+        for _hop in 0..=self.cfg.max_redirects {
+            if !self.scheme_ok(&cur) {
+                return Outcome::Failed(format!("only https URLs are fetched ({})", cur.scheme()));
+            }
+            let target = match cur.query() {
+                Some(q) => format!("{}?{q}", cur.path()),
+                None => cur.path().to_string(),
+            };
+            match self.robots_for(&cur) {
+                Err(o) => return o,
+                Ok(r) if !r.allowed(&target) => return Outcome::Skipped(format!("robots.txt of {} disallows {}", host_key(&cur), cur.path())),
+                Ok(_) => {}
+            }
+            let raw = match self.request(&cur, false) {
+                Ok(r) => r,
+                Err(o) => return o,
+            };
+            match raw.status {
+                300..=399 => {
+                    let Some(next) = raw.location.as_deref().and_then(|l| cur.join(l).ok()) else { return Outcome::Failed(format!("http {} without a usable Location", raw.status)) };
+                    if is_login_path(&next) {
+                        return Outcome::LoginRequired { detail: format!("redirected to a login page ({})", next.path()), stop: false };
+                    }
+                    cur = next;
+                }
+                200..=299 => {
+                    if let Some(why) = raw.refused {
+                        return Outcome::Failed(why);
+                    }
+                    return self.write(req, &cur, &String::from_utf8_lossy(&raw.body));
+                }
+                401 | 402 | 407 => return Outcome::LoginRequired { detail: format!("http {}", raw.status), stop: false },
+                s => return Outcome::Failed(format!("http {s}")),
+            }
+        }
+        Outcome::Failed(format!("too many redirects (more than {})", self.cfg.max_redirects))
+    }
+}

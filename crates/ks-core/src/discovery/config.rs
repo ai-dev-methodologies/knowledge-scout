@@ -59,7 +59,7 @@ pub struct RateConfig {
     /// After a 429/403/challenge: wait base·2^n seconds (n = consecutive throttles), at most `backoff_max_secs`.
     pub backoff_base_secs: f64,
     pub backoff_max_secs: f64,
-    /// Throttles in a row before the run stops.
+    /// Throttles in a row (the first answer included) before the run stops; the others are retried after the backoff.
     pub max_throttles: u32,
     /// A wait longer than this (an interval, a backoff) stops the run instead of sleeping; the state file keeps it.
     pub max_wait_secs: f64,
@@ -99,11 +99,18 @@ impl Default for CollectConfig {
 
 impl Default for RateConfig {
     fn default() -> Self {
-        RateConfig { min_interval_secs: 5.0, jitter_secs: 3.0, per_hour: 60, per_day: 400, backoff_base_secs: 60.0, backoff_max_secs: 3600.0, max_throttles: 2, max_wait_secs: 120.0 }
+        RateConfig { min_interval_secs: 5.0, jitter_secs: 3.0, per_hour: 60, per_day: 400, backoff_base_secs: 60.0, backoff_max_secs: 3600.0, max_throttles: 3, max_wait_secs: 120.0 }
     }
 }
 
 impl CollectConfig {
+    /// A `collect:` section from YAML, validated (for tests and tools).
+    pub fn parse_for_test(yaml: &str) -> CollectConfig {
+        let c: CollectConfig = serde_yaml::from_str(yaml).expect("collect yaml");
+        c.validate().expect("valid collect config");
+        c
+    }
+
     pub fn validate(&self) -> Result<()> {
         let at = |m: &str| Error::msg(format!("collect: {m}"));
         let r = &self.rate;

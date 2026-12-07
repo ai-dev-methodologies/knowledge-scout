@@ -1,0 +1,142 @@
+//! The exec fetcher plugin protocol. The plugin is this test binary itself: the engine runs `[<this executable>]`
+//! with `KS_TEST_FAKE_FETCHER` set, and a function in the binary's init section answers the protocol before libtest
+//! starts (libtest would print to stdout, which the protocol owns). No script or stub file exists.
+use ks_core::discovery::config::{CollectConfig, CollectRule};
+use ks_core::discovery::store::{Dir, QueueRow, QueueState};
+use ks_core::fetch::engine::Collector;
+use ks_core::fetch::SystemClock;
+use serde_json::{json, Value};
+use std::io::Read;
+use std::rc::Rc;
+
+const FAKE: &str = "KS_TEST_FAKE_FETCHER";
+
+#[used]
+#[cfg_attr(any(target_os = "linux", target_os = "android"), link_section = ".init_array")]
+#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
+static ENTRY: extern "C" fn() = entry;
+extern "C" fn entry() {
+    if std::env::var_os(FAKE).is_some() {
+        std::process::exit(fake_fetcher());
+    }
+}
+
+/// The plugin: behaves by the last path segment of the URL.
+fn fake_fetcher() -> i32 {
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let req: Value = serde_json::from_str(input.trim()).unwrap();
+    assert_eq!((req["version"].as_i64(), req["op"].as_str()), (Some(1), Some("fetch")));
+    let url = req["url"].as_str().unwrap();
+    let out = req["out_path"].as_str().unwrap();
+    let say = |v: Value| println!("{v}");
+    match url.rsplit('/').next().unwrap() {
+        "ok" => {
+            std::fs::create_dir_all(std::path::Path::new(out).parent().unwrap()).unwrap();
+            std::fs::write(out, format!("---\nurl: {url:?}\nfetcher: \"medium\"\n---\nbody of {}\n", req["id"].as_str().unwrap())).unwrap();
+            say(json!({"type": "result", "event": "fetched", "sha256": "feedface", "title": "From the plugin"}));
+            0
+        }
+        "noise" => {
+            say(json!({"type": "result", "event": "noise", "detail": "a listing page"}));
+            0
+        }
+        "signed-out" => {
+            say(json!({"type": "result", "event": "login_required", "detail": "signed out"}));
+            4
+        }
+        "limit" => {
+            say(json!({"type": "result", "event": "blocked", "detail": "too many pages today"}));
+            3
+        }
+        "nofile" => {
+            say(json!({"type": "result", "event": "fetched"}));
+            0
+        }
+        "crash" => {
+            eprintln!("boom: the plugin crashed");
+            1
+        }
+        "silent" => 0,
+        "sleep" => {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            0
+        }
+        _ => 0,
+    }
+}
+
+fn setup(timeout: u64) -> (Dir, CollectConfig) {
+    let p = std::env::temp_dir().join(format!("ks-collect-exec-{}-{timeout}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    let mut c = CollectConfig::default();
+    c.rules.push(CollectRule {
+        hosts: vec!["plugin.example".into()],
+        fetcher: "exec".into(),
+        exec: Some(vec![std::env::current_exe().unwrap().display().to_string()]),
+        cwd: None,
+        timeout_secs: timeout,
+    });
+    (Dir::new(&p), c)
+}
+fn row(id: &str, last: &str) -> QueueRow {
+    QueueRow { id: id.into(), url: format!("https://plugin.example/p/{last}"), topic: "mem".into(), priority: 0.5, enqueued_at: "2026-12-07T00:00:00Z".into(), state: QueueState::Pending }
+}
+
+/// One test, one set of outcomes: the variable is set for this process's children only after libtest has started.
+#[test]
+fn the_exec_plugin_protocol_maps_to_events_and_stops() {
+    std::env::set_var(FAKE, "1");
+    let (d, c) = setup(3);
+    let mut col = Collector::new(&d, &c, Rc::new(SystemClock)).unwrap();
+    let mut run = |r: QueueRow| col.collect_one(&r).unwrap();
+
+    let (it, stop) = run(row("e1", "ok"));
+    assert_eq!((it.result.as_str(), it.fetcher.as_str(), stop), ("fetched", "exec", false), "{it:?}");
+    assert!(std::fs::read_to_string(d.path().join("articles/mem/e1.md")).unwrap().contains("body of e1"));
+
+    assert_eq!(run(row("e2", "noise")).0.result, "noise");
+    let (it, stop) = run(row("e3", "signed-out"));
+    assert_eq!((it.result.as_str(), stop), ("login_required", true), "exit 4 stops the run");
+    let (it, stop) = run(row("e4", "limit"));
+    assert_eq!((it.result.as_str(), stop), ("rate_stop", true), "exit 3 is a resumable stop");
+    assert!(it.detail.unwrap().contains("rate limited"));
+    let (it, stop) = run(row("e5", "nofile"));
+    assert_eq!((it.result.as_str(), stop), ("failed", false));
+    assert!(it.detail.unwrap().contains("cannot be read"));
+    let (it, _) = run(row("e6", "crash"));
+    assert!(it.detail.unwrap().contains("exit code 1; stderr: boom: the plugin crashed"));
+    let (it, _) = run(row("e7", "silent"));
+    assert!(it.detail.unwrap().contains("without a result line"));
+
+    let ev: Vec<Value> = std::fs::read_to_string(d.fetch_events()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let kinds: Vec<&str> = ev.iter().map(|e| e["event"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["fetched", "noise", "login_required", "failed", "failed", "failed"], "the rate stop (e4) wrote no event");
+    assert_eq!((ev[0]["path"].as_str(), ev[0]["sha256"].as_str(), ev[0]["title"].as_str()), (Some("articles/mem/e1.md"), Some("feedface"), Some("From the plugin")));
+}
+
+#[test]
+fn a_plugin_that_hangs_is_killed_at_the_timeout() {
+    std::env::set_var(FAKE, "1");
+    let (d, c) = setup(1);
+    let mut col = Collector::new(&d, &c, Rc::new(SystemClock)).unwrap();
+    let t = std::time::Instant::now();
+    let (it, stop) = col.collect_one(&row("h1", "sleep")).unwrap();
+    assert!(t.elapsed().as_secs() < 10, "killed at the 1 s timeout, not after the plugin's 30 s");
+    assert_eq!((it.result.as_str(), stop), ("failed", false));
+    assert!(it.detail.unwrap().contains("timeout after 1 s"));
+}
+
+#[test]
+fn a_script_as_the_plugin_is_refused_by_the_config() {
+    let e = CollectConfig {
+        rules: vec![CollectRule { hosts: vec!["a.com".into()], fetcher: "exec".into(), exec: Some(vec!["./fetch.py".into()]), cwd: None, timeout_secs: 5 }],
+        ..CollectConfig::default()
+    }
+    .validate()
+    .unwrap_err();
+    assert!(e.to_string().contains("shebang"), "{e}");
+    let e = ks_core::discovery::config::DiscoveryConfig::parse("collect:\n  rate: {min_interval: 3}\n").unwrap_err();
+    assert!(e.to_string().contains("min_interval"), "unknown fields stay errors: {e}");
+}

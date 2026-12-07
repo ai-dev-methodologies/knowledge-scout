@@ -1,4 +1,5 @@
 mod browser;
+mod collect;
 mod discover;
 mod eval;
 mod fusion;
@@ -81,6 +82,9 @@ enum Cmd {
     /// Choose what to collect: plan and poll channels, score candidates, review, queue
     #[command(subcommand)]
     Discover(discover::DiscoverCmd),
+    /// Fetch what discovery queued: built-in polite HTTPS fetcher (robots.txt, rate limits) or an exec plugin per host
+    #[command(subcommand)]
+    Collect(collect::CollectCmd),
 }
 
 #[derive(Subcommand)]
@@ -325,6 +329,7 @@ fn main() -> ExitCode {
         Cmd::Status { p } => browser::status(p),
         Cmd::Research(c) => browser::research(c),
         Cmd::Discover(c) => discover::run(c),
+        Cmd::Collect(c) => collect::run(c),
     };
     match res {
         Ok(code) => code,
