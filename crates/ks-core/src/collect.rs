@@ -167,7 +167,8 @@ impl QueryTerms {
 
 /// Explicit `terms` are used as given (trimmed, lowercased), each resolved whole. Without them the query text is split
 /// into words (`[^\p{L}\p{N}]+`), Korean particles are stripped from each word (`strip_josa`), the text terms are the
-/// words of two or more UTF-16 units, and the canonical terms come from `phrase_terms`.
+/// words of two or more UTF-16 units that are not a particle themselves ("에서는" -> "에서", in most Korean cards), and
+/// the canonical terms come from `phrase_terms`.
 pub fn query_terms(q: &Query, vocab: &Vocab) -> QueryTerms {
     match &q.terms {
         Some(ts) => {
@@ -189,7 +190,7 @@ pub fn query_terms(q: &Query, vocab: &Vocab) -> QueryTerms {
         None => {
             let lower = q.query.to_lowercase();
             let words: Vec<&str> = NON_WORD.split(&lower).filter(|w| !w.is_empty()).map(|w| strip_josa(w, vocab)).collect();
-            let text_terms = uniq(words.iter().filter(|w| js_len(w) >= 2).map(|w| w.to_string()));
+            let text_terms = uniq(words.iter().filter(|w| js_len(w) >= 2 && !JOSA.contains(w)).map(|w| w.to_string()));
             QueryTerms { text_terms, canon: uniq(phrase_terms(&words, vocab)), concept_of: vec![] }
         }
     }
@@ -280,6 +281,33 @@ const K1: f64 = 1.2;
 /// An occurrence in the title counts 1 + TITLE_BOOST times (BM25F-style field weight; the title is also part of the text).
 const TITLE_BOOST: f64 = 0.5;
 
+/// A text term is common when more than this share of the searchable cards contain it ...
+const COMMON_SHARE: f64 = 0.1;
+/// ... and more than this many cards (one page of Redis candidates): fetching fewer is cheap, so a small pool is never cut.
+const COMMON_MIN_DF: usize = 1000;
+
+/// A text term the Redis backend can count exactly: one run of two or more letters or digits, so the infix query
+/// `*term*` finds exactly the cards whose text contains it.
+pub fn countable(term: &str) -> bool {
+    term.chars().count() >= 2 && !NON_WORD.is_match(term)
+}
+
+/// The common text terms of `t` in a pool of `n` cards, with their document frequency `df(term)` (None: not counted):
+/// countable terms in more than `COMMON_SHARE` of the pool and more than `COMMON_MIN_DF` cards. They still add to a
+/// card's score, but a card they alone match is not a candidate, so a query word like "the" or "으로" does not pull in
+/// most of the pool (on a 17,475-card pool, 9 of 10 query texts matched over 4,400 cards this way). None when every
+/// text term is common and `t` has no canonical term: then the common words are all the query has, and they match as
+/// usual.
+pub fn common_terms(t: &QueryTerms, n: usize, df: &dyn Fn(&str) -> Option<usize>) -> HashMap<String, usize> {
+    let common: HashMap<String, usize> =
+        t.text_terms.iter().filter(|w| countable(w)).filter_map(|w| df(w).filter(|&d| d > COMMON_MIN_DF && d as f64 > COMMON_SHARE * n as f64).map(|d| (w.clone(), d))).collect();
+    if t.canon.is_empty() && common.len() == t.text_terms.len() {
+        HashMap::new()
+    } else {
+        common
+    }
+}
+
 /// BM25's inverse document frequency over `n` cards: rare evidence weighs more, and it is never negative.
 fn idf(n: usize, df: usize) -> f64 {
     (1.0 + (n.saturating_sub(df) as f64 + 0.5) / (df as f64 + 0.5)).ln()
@@ -291,8 +319,12 @@ fn idf(n: usize, df: usize) -> f64 {
 /// * a matched canonical term `t`: `idf(df(t))`, `df` from the caller;
 /// * a text hit `w` (the card's text contains the query word): `idf(df_text(w)) * tf * (K1 + 1) / (tf + K1)` with
 ///   `tf` = occurrences of `w` in the text + `TITLE_BOOST` * occurrences in the title. `df_text(w)` is the number of
-///   `entries` whose text contains `w`; every card that contains `w` is in `entries` (see below), so it is the count
-///   over the whole pool on every backend.
+///   cards in the whole pool whose text contains `w`: `counted[w]` when the caller counted it, else the count over
+///   `entries`, which hold every card that contains a term the caller did not count (see below).
+///
+/// A card that matches no canonical term and only common text terms (`common_terms`, decided on the same counts) is
+/// dropped. The Redis backend counts the common terms instead of fetching their cards and passes them as `counted`; the
+/// file backend passes every card and nothing counted, so both decide alike.
 ///
 /// With explicit `terms` the sum is multiplied by the share of the asked concepts the card matched (`concept_of`; a
 /// concept is matched by its term or by any given term the card spells): a given term is both a canonical term and a
@@ -303,8 +335,8 @@ fn idf(n: usize, df: usize) -> f64 {
 /// So a card whose title spells the query outranks one that only shares a vocabulary term, and a rare word outweighs
 /// several common ones. Ties: more matched terms, more text hits, rarest matched term (lowest `df`) asc, card_key asc
 /// (UTF-16 order). Truncate to `limit` after ranking. Entries that match nothing are dropped, so `entries` may be any
-/// superset of the matching cards. The score is summed in query order, so the same inputs give the same order.
-pub fn rank_entries(entries: &[&Entry], terms: &QueryTerms, n: usize, limit: usize, df: &dyn Fn(&str) -> usize) -> Vec<Found> {
+/// superset of the candidate cards. The score is summed in query order, so the same inputs give the same order.
+pub fn rank_entries(entries: &[&Entry], terms: &QueryTerms, n: usize, limit: usize, df: &dyn Fn(&str) -> usize, counted: &HashMap<String, usize>) -> Vec<Found> {
     let mut ranked: Vec<Ranked> = vec![];
     let mut df_text = vec![0usize; terms.text_terms.len()];
     for &e in entries {
@@ -335,6 +367,13 @@ pub fn rank_entries(entries: &[&Entry], terms: &QueryTerms, n: usize, limit: usi
         let coord = if asked.is_empty() { 1.0 } else { asked.iter().filter(|&&a| a).count() as f64 / asked.len() as f64 };
         ranked.push(Ranked { e, matched, hits, score: 0.0, rarest, coord });
     }
+    for (t, d) in terms.text_terms.iter().zip(&mut df_text) {
+        if let Some(&c) = counted.get(t) {
+            *d = c;
+        }
+    }
+    let common = common_terms(terms, n, &|w| terms.text_terms.iter().position(|t| t == w).map(|i| df_text[i]));
+    ranked.retain(|r| !r.matched.is_empty() || r.hits.iter().any(|h| !common.contains_key(h)));
     let text_idf: HashMap<&str, f64> = terms.text_terms.iter().zip(&df_text).map(|(t, &d)| (t.as_str(), idf(n, d))).collect();
     for r in &mut ranked {
         let term_part: f64 = r.matched.iter().map(|t| idf(n, df(t))).sum();
@@ -373,7 +412,7 @@ pub fn collect_ranked(cards: &[Card], vocab: &Vocab, queries: &[Query], limit: u
         .iter()
         .map(|q| {
             let t = query_terms(q, vocab);
-            Ranking { qid: q.qid.clone(), l1_cards: entries.len(), found: rank_entries(&all, &t, entries.len(), limit, &|term| df[term]), unknown_terms: unknown_terms(&t, vocab) }
+            Ranking { qid: q.qid.clone(), l1_cards: entries.len(), found: rank_entries(&all, &t, entries.len(), limit, &|term| df[term], &HashMap::new()), unknown_terms: unknown_terms(&t, vocab) }
         })
         .collect()
 }

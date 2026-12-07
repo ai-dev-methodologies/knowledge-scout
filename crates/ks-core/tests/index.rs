@@ -4,6 +4,7 @@ use ks_core::card::{Card, Element};
 use ks_core::collect::{collect, load_cards, query_terms, Query, QueryTerms};
 use ks_core::index::{candidate_query, card_from_json, card_to_json, cards_fingerprint, escape_tag, Application, Fingerprints, Index};
 use ks_core::vocab::Vocab;
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -116,13 +117,17 @@ fn terms(text: &[&str], canon: &[&str]) -> QueryTerms {
 
 #[test]
 fn candidate_query_is_a_superset_filter_over_tags_and_text_pieces() {
-    assert_eq!(candidate_query(&terms(&["rate-limit"], &["redis", "a-b"])).unwrap(), r"@eligible:{1} (@terms:{redis|a\-b} | @title|summary|problems|limits|elements:(*rate* *limit*))");
-    assert_eq!(candidate_query(&terms(&[], &["redis"])).unwrap(), "@eligible:{1} (@terms:{redis})");
-    assert_eq!(candidate_query(&terms(&["한국어"], &[])).unwrap(), "@eligible:{1} (@title|summary|problems|limits|elements:(*한국어*))");
+    let none = HashMap::new();
+    assert_eq!(candidate_query(&terms(&["rate-limit"], &["redis", "a-b"]), &none).unwrap(), r"@eligible:{1} (@terms:{redis|a\-b} | @title|summary|problems|limits|elements:(*rate* *limit*))");
+    assert_eq!(candidate_query(&terms(&[], &["redis"]), &none).unwrap(), "@eligible:{1} (@terms:{redis})");
+    assert_eq!(candidate_query(&terms(&["한국어"], &[]), &none).unwrap(), "@eligible:{1} (@title|summary|problems|limits|elements:(*한국어*))");
     // a text term with no usable piece (one character) can match anywhere: fetch every eligible card
-    assert_eq!(candidate_query(&terms(&["x", "redis"], &["redis"])).unwrap(), "@eligible:{1}");
-    assert_eq!(candidate_query(&terms(&["++"], &[])).unwrap(), "@eligible:{1}");
-    assert!(candidate_query(&terms(&[], &[])).is_none());
+    assert_eq!(candidate_query(&terms(&["x", "redis"], &["redis"]), &none).unwrap(), "@eligible:{1}");
+    assert_eq!(candidate_query(&terms(&["++"], &[]), &none).unwrap(), "@eligible:{1}");
+    assert!(candidate_query(&terms(&[], &[]), &none).is_none());
+    // a common text term is counted, not fetched: it has no clause
+    let common = HashMap::from([("zzfill".to_string(), 1150)]);
+    assert_eq!(candidate_query(&terms(&["qqrare", "zzfill"], &[]), &common).unwrap(), "@eligible:{1} (@title|summary|problems|limits|elements:(*qqrare*))");
 }
 
 #[test]
@@ -396,6 +401,54 @@ fn assert_redis_equals_file(idx: &mut Index, all: &[Card], qs: &[Query]) -> Vec<
         assert_eq!(serde_json::to_string(g).unwrap(), serde_json::to_string(w).unwrap(), "query {}", w.qid);
     }
     want
+}
+
+/// `n` cards, the first `with` of them spelling "zzfill"; "k-target" (one of the `with`) also spells "qqrare", and
+/// the last ten carry redis.
+fn fill_pool(n: usize, with: usize) -> Vec<Card> {
+    (0..n)
+        .map(|i| {
+            let mut c = kw(base(&format!("p{i:05}")), if i >= n - 10 { &["redis"] } else { &["kafka"] });
+            if i < with {
+                c.limits = "zzfill 한계 설명 한 줄입니다.".into();
+            }
+            if i == 0 {
+                c.card_key = "k-target".into();
+                c.summary = vec!["qqrare 요약입니다 열 자 이상.".into()];
+            }
+            c
+        })
+        .collect()
+}
+
+#[test]
+fn redis_counts_common_words_instead_of_fetching_their_cards_and_ranks_like_the_file_backend() {
+    let Some(env) = Env::new() else { return };
+    let mut idx = env.index();
+    let mut all = fill_pool(1200, 1150);
+    // x spells qqmono (df 1) and not zzfill; y spells qqduo (df 2) and zzfill; z spells qqduo only
+    all[1150].summary = vec!["qqmono 요약입니다.".into()];
+    all[1].summary = vec!["qqduo 요약입니다.".into()];
+    all[1151].summary = vec!["qqduo 요약입니다.".into()];
+    idx.rebuild(&all, &vocab(), None).unwrap();
+    let qs = vec![
+        q("C1", "qqrare zzfill", None),
+        q("C2", "zzfill", None),
+        q("C3", "x", Some(&["qqrare", "zzfill"])),
+        q("C4", "redis zzfill", None),
+        q("C5", "에서는 zzfill qqrare", None),
+        q("C6", "qqmono qqduo zzfill", None),
+    ];
+    let want = assert_redis_equals_file(&mut idx, &all, &qs);
+    let keys = |qid: &str| want.iter().find(|r| r.qid == qid).unwrap().candidates.iter().map(|c| c.card_key.clone()).collect::<Vec<_>>();
+    assert_eq!(keys("C1"), ["k-target"]);
+    assert_eq!(keys("C2").len(), 40, "only common words: their cards are fetched");
+    assert_eq!(keys("C3"), ["k-target"]);
+    assert_eq!(keys("C4").len(), 10, "the redis cards, ranked with the common word");
+    assert_eq!(keys("C5"), ["k-target"]);
+    // n = 1200. x: qqmono idf(1) 6.685 | y: qqduo idf(2) 6.175 + zzfill idf(1150) 0.043 = 6.218 | z: qqduo 6.175.
+    // zzfill's df is over the pool; over the three fetched cards it would be 1 (idf 6.685) and y would rank first.
+    assert_eq!(keys("C6"), ["k-p01150", "k-p00001", "k-p01151"]);
 }
 
 #[test]

@@ -436,3 +436,60 @@ fn a_multi_word_term_is_found_when_its_last_word_carries_a_particle() {
     let v = Vocab::from_json(r#"{"version":1,"terms":[{"term":"api-게이트웨이","facet":"technique","aliases":[]}]}"#, "t").unwrap();
     assert_eq!(query_terms(&plain("API 게이트웨이를 설계하는 법"), &v).canon, ["api-게이트웨이"]);
 }
+
+// ---------- common query words: scored, but they do not make a card a candidate ----------
+
+/// `n` cards, the first `with` of them spelling "zzfill" in their limits; "k-target" (one of the `with`) also spells "qqrare".
+fn fill_pool(n: usize, with: usize) -> Vec<Card> {
+    (0..n)
+        .map(|i| {
+            let mut c = kw(base(&format!("p{i:05}")), &["kafka"]);
+            if i < with {
+                c.limits = "zzfill 한계 설명 한 줄입니다.".into();
+            }
+            if i == 0 {
+                c.card_key = "k-target".into();
+                c.summary = vec!["qqrare 요약입니다 열 자 이상.".into()];
+            }
+            c
+        })
+        .collect()
+}
+
+#[test]
+fn a_common_query_word_scores_but_does_not_make_a_card_a_candidate() {
+    // 1150 of 1200 cards spell zzfill: more than a tenth of the pool and more than 1000 cards, so it is common
+    let cs = fill_pool(1200, 1150);
+    let res = collect(&cs, &vocab(), &[plain("qqrare zzfill")], 40);
+    assert_eq!(keys(&res[0]), ["k-target"]);
+    assert_eq!(res[0].candidates[0].text_hits, ["qqrare", "zzfill"], "the common word is still evidence");
+    // the same with explicit terms
+    let q = Query { qid: "E".into(), query: "x".into(), terms: Some(vec!["qqrare".into(), "zzfill".into()]) };
+    assert_eq!(keys(&collect(&cs, &vocab(), &[q], 40)[0]), ["k-target"]);
+    // a vocabulary term is evidence of its own: the cards carrying it stay candidates
+    let res = collect(&cs, &vocab(), &[plain("kafka zzfill")], 2000);
+    assert_eq!(res[0].candidates.len(), 1200);
+}
+
+#[test]
+fn a_query_of_only_common_words_still_finds_their_cards() {
+    let res = collect(&fill_pool(1200, 1150), &vocab(), &[plain("zzfill")], 2000);
+    assert_eq!(res[0].candidates.len(), 1150);
+}
+
+#[test]
+fn a_word_is_common_above_a_tenth_of_the_pool_and_above_1000_cards() {
+    let n = |pool: usize, with: usize| collect(&fill_pool(pool, with), &vocab(), &[plain("qqrare zzfill")], 20000)[0].candidates.len();
+    assert_eq!(n(20, 20), 20, "a small pool: every card spells it, but 20 cards are not worth leaving out");
+    assert_eq!(n(1001, 1000), 1000, "1000 cards: not common");
+    assert_eq!(n(1002, 1001), 1, "1001 of 1002 cards: common");
+    assert_eq!(n(12000, 1100), 1100, "1100 of 12000 cards (9.2%): not common");
+    assert_eq!(n(12000, 1300), 1, "1300 of 12000 cards (10.8%): common");
+}
+
+#[test]
+fn a_query_word_that_is_only_particles_is_not_a_term() {
+    // 에서는 -> 에서, itself a particle (in more than half of real cards); 으로는 -> 으로 likewise
+    assert_eq!(query_terms(&plain("에서는 으로는 메모리에서는"), &agent_vocab()).text_terms, ["메모리"]);
+    assert!(query_terms(&plain("에서는"), &agent_vocab()).text_terms.is_empty());
+}
