@@ -26,7 +26,11 @@ use url::Url;
 pub const ROBOTS_MAX: u64 = 500 << 10;
 const ERROR_BODY_MAX: u64 = 64 << 10;
 const CHALLENGE_BODY_MAX: usize = 20_000;
-const CHALLENGE_MARKERS: &[&str] = &["just a moment...", "attention required! | cloudflare", "g-recaptcha", "cf-challenge", "verify you are human", "unusual traffic from your computer"];
+/// In the `<title>`: the page is a challenge.
+const CHALLENGE_TITLES: &[&str] = &["just a moment...", "attention required! | cloudflare", "verify you are human", "are you a robot", "are you a human"];
+/// Anywhere in the page: a challenge only when the page has less text than an article (`min_chars`), since articles
+/// can mention CAPTCHAs or carry a reCAPTCHA comment form.
+const CHALLENGE_MARKERS: &[&str] = &["cf-challenge", "challenge-form", "cf_chl_opt", "g-recaptcha", "h-captcha", "verify you are human", "unusual traffic from your computer"];
 
 pub struct HttpFetcher {
     cfg: CollectConfig,
@@ -176,13 +180,13 @@ impl HttpFetcher {
                 SendError::Transport(detail) => Outcome::Deferred { host: key.clone(), detail },
                 SendError::Refused(detail) => Outcome::Failed(detail),
             })?;
-            if is_throttle(&raw) {
+            if self.is_throttle(&raw, url) {
                 let now = self.clock.now_ms();
                 let until = self.limiter.record_throttle(&key, now, &self.cfg.rate);
                 self.save();
                 if self.limiter.hosts.get(&key).is_some_and(|h| h.throttles >= self.cfg.rate.max_throttles) {
                     let detail = format!("{key}: http {} (throttled or challenged {} times in a row); backing off until {}", raw.status, self.cfg.rate.max_throttles, format_ts(until / 1000));
-                    let forbidden = !is_robots && raw.status == 403 && !raw.cf_mitigated && !looks_like_challenge(&raw);
+                    let forbidden = !is_robots && raw.status == 403 && !raw.cf_mitigated && !self.looks_like_challenge(&raw, url);
                     return Err(Outcome::Blocked { host: Some(key), detail, forbidden });
                 }
                 continue;
@@ -244,6 +248,25 @@ impl HttpFetcher {
         u.scheme() == "https" || (u.scheme() == "http" && self.cfg.allow_http)
     }
 
+    fn is_throttle(&self, raw: &Raw, url: &Url) -> bool {
+        matches!(raw.status, 429 | 403) || raw.cf_mitigated || self.looks_like_challenge(raw, url)
+    }
+
+    /// A short HTML page whose title says challenge, or which carries challenge markup and less text than an article.
+    fn looks_like_challenge(&self, raw: &Raw, url: &Url) -> bool {
+        let htmlish = raw.content_type.as_deref().is_none_or(|c| c.contains("html"));
+        if !(matches!(raw.status, 200 | 403 | 503) && htmlish && !raw.body.is_empty() && raw.body.len() < CHALLENGE_BODY_MAX) {
+            return false;
+        }
+        let html = String::from_utf8_lossy(&raw.body);
+        let lower = html.to_ascii_lowercase();
+        let title = lower.split_once("<title").and_then(|(_, t)| t.split_once('>')).and_then(|(_, t)| t.split_once("</title")).map_or("", |(t, _)| t);
+        if CHALLENGE_TITLES.iter().any(|m| title.contains(m)) {
+            return true;
+        }
+        CHALLENGE_MARKERS.iter().any(|m| lower.contains(m)) && extract(&html, url).markdown.chars().count() < self.cfg.min_chars
+    }
+
     fn write(&self, req: &FetchRequest, final_url: &Url, html: &str) -> Outcome {
         let x = extract(html, final_url);
         if x.markdown.chars().count() < self.cfg.min_chars {
@@ -282,19 +305,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("md.tmp");
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
-}
-
-fn is_throttle(raw: &Raw) -> bool {
-    matches!(raw.status, 429 | 403) || raw.cf_mitigated || looks_like_challenge(raw)
-}
-
-fn looks_like_challenge(raw: &Raw) -> bool {
-    let htmlish = raw.content_type.as_deref().is_none_or(|c| c.contains("html"));
-    if matches!(raw.status, 200 | 403 | 503) && htmlish && !raw.body.is_empty() && raw.body.len() < CHALLENGE_BODY_MAX {
-        let text = String::from_utf8_lossy(&raw.body).to_ascii_lowercase();
-        return CHALLENGE_MARKERS.iter().any(|m| text.contains(m));
-    }
-    false
 }
 
 fn is_login_path(u: &Url) -> bool {

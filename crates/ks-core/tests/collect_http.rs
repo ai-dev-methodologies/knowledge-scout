@@ -636,3 +636,45 @@ fn a_bot_banned_by_its_own_group_stays_out_even_where_star_allows_and_encoded_pa
     assert_eq!((rep.skipped_robots, rep.fetched), (4, 1), "{rep:#?}");
     assert_eq!(s.pages(), ["/open"], "our group alone applies: `*`'s Disallow: / does not");
 }
+
+#[test]
+fn an_article_that_mentions_captchas_is_an_article_and_a_short_challenge_page_is_still_a_challenge() {
+    let s = Server::start(|r| {
+        robots_404(r).unwrap_or_else(|| match r.path.as_str() {
+            "/post" => html(&format!(
+                r#"<html><head><title>How CAPTCHAs work</title></head><body><article><h1>How CAPTCHAs work</h1><p>{PARA}</p><p>Sites ask you to verify you are human, often with g-recaptcha, and Cloudflare shows "Just a moment..." while it checks.</p></article><form><div class="g-recaptcha"></div></form></body></html>"#
+            )),
+            "/widget" => html(r#"<html><head><title>Example</title></head><body><div class="g-recaptcha" data-sitekey="x"></div><p>One moment.</p></body></html>"#),
+            _ => html(r#"<html><head><title>Attention Required! | Cloudflare</title></head><body><p>Sorry, you have been blocked.</p></body></html>"#),
+        })
+    });
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.rate.min_interval_secs = 0.0;
+    c.rate.backoff_base_secs = 1.0;
+    c.rate.max_throttles = 1;
+    let rep = run(&d, &c, &clock, &[row("p1", s.url("/post"))]);
+    assert_eq!((rep.fetched, rep.blocked, rep.stopped.is_none()), (1, 0, true), "the words in an article are not a challenge: {rep:#?}");
+    for path in ["/widget", "/cf"] {
+        let (d, clock) = (tmp(), FakeClock::new());
+        let rep = run(&d, &c, &clock, &[row("w1", s.url(path))]);
+        assert_eq!(rep.blocked, 1, "{path}: {rep:#?}");
+    }
+}
+
+#[test]
+fn a_cf_mitigated_challenge_header_is_a_throttle_whatever_the_body() {
+    let s = Server::start(|r| {
+        robots_404(r).unwrap_or_else(|| {
+            let mut h = html(&article("Looks fine"));
+            h.headers.push(("cf-mitigated", "challenge".into()));
+            h
+        })
+    });
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.rate.min_interval_secs = 0.0;
+    c.rate.max_throttles = 1;
+    let rep = run(&d, &c, &clock, &[row("c1", s.url("/a"))]);
+    assert_eq!((rep.blocked, rep.fetched), (1, 0), "{rep:#?}");
+}
