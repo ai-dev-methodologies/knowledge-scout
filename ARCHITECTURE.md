@@ -208,7 +208,7 @@ flowchart TB
     H --> RB["robots.txt per host<br/>disallowed = recorded skip, never fetched"]
     RB --> LM["Persistent limiter<br/>interval + jitter, hourly and daily caps<br/>collect-state.json"]
     LM --> GET["HTTPS GET<br/>timeouts, redirect, size and type caps"]
-    GET -->|"429 / 403 / challenge"| BO["Backoff, bounded<br/>then stop, resumable"]
+    GET -->|"429 / 403 / challenge"| BO["Backoff, bounded<br/>then stop that host, resumable"]
     GET --> EX["Extract main content<br/>article, main, else text density"]
     EX --> MD["articles/topic/id.md<br/>front matter + Markdown"]
     MD --> EV["fetch-events.jsonl<br/>contract v1"]
@@ -216,4 +216,4 @@ flowchart TB
     EV -->|"ks discover folds it into the queue"| Q
 ```
 
-One `ks collect` runs per directory (`collect.lock`), so no host is ever requested twice at once. Every request, including robots.txt and each redirect hop (followed by hand, so each hop is limited and checked), passes the host's limiter, whose state survives between runs. A throttled host backs off exponentially; when the backoff repeats, or is longer than a run may sleep (`max_wait_secs`), the run stops (exit 3) and the next run resumes from the state file. Results are `fetched`, `failed`, `noise`, `login_required` or `blocked` events exactly as in contract v1; the reason for each (including robots skips, which are `failed` events) goes to `collect-log.jsonl`. Settings, the exec plugin protocol and the files: [docs/collect.md](docs/collect.md).
+One `ks collect` runs per directory (`collect.lock`), so no host is ever requested twice at once. Every request, including robots.txt and each redirect hop (followed by hand, so each hop is limited and checked), passes the host's limiter, whose state survives between runs. A throttled host backs off exponentially; when the backoff repeats, or is longer than a run may sleep (`max_wait_secs`), or a cap is full, the run stops working on *that host* (other hosts go on in priority order; exit 3) and the next run resumes from the state file, where the stop reason is kept per host. An unreachable robots.txt (5xx, network error) or a transport error defers the host the same way, without an event (RFC 9309: a temporary full disallow). Results are `fetched`, `failed`, `noise`, `login_required` or `blocked` events exactly as in contract v1; the reason for each (including robots skips, which are `failed` events) goes to `collect-log.jsonl`. Settings, the exec plugin protocol and the files: [docs/collect.md](docs/collect.md).

@@ -284,9 +284,9 @@ fn a_429_backs_off_exponentially_then_stops_with_a_blocked_event_and_a_resumable
     c.rate.backoff_base_secs = 10.0;
     c.rate.max_throttles = 3;
     let rep = run(&d, &c, &clock, &[row("t1", s.url("/a")), row("t2", s.url("/b"))]);
-    assert_eq!((rep.blocked, rep.fetched, rep.considered), (1, 0, 1), "the run stops at the first blocked page: {rep:?}");
+    assert_eq!((rep.blocked, rep.fetched, rep.deferred), (1, 0, 1), "the host stops at the first blocked page: {rep:?}");
     assert!(rep.stopped.is_some());
-    assert_eq!(s.pages(), ["/a", "/a", "/a"], "three tries, then stop; /b was never tried");
+    assert_eq!(s.pages(), ["/a", "/a", "/a"], "three tries, then stop; /b (same host) was never tried");
     assert_eq!(*clock.slept.borrow(), vec![10_000, 20_000], "10 s, then 20 s");
     let ev = rows(d.fetch_events());
     assert_eq!((ev.len(), ev[0]["event"].as_str()), (1, Some("blocked")));
@@ -332,11 +332,55 @@ fn the_hourly_cap_stops_the_run_without_an_event() {
     let mut c = cfg();
     c.rate.min_interval_secs = 0.0;
     c.rate.per_hour = 2; // robots.txt and the first page use both
-    let rep = run(&d, &c, &clock, &[row("h1", s.url("/a")), row("h2", s.url("/b"))]);
-    assert_eq!((rep.fetched, rep.items.len()), (1, 2));
-    assert!(rep.stopped.as_deref().unwrap().contains("hourly_cap"), "{rep:?}");
-    assert_eq!(rows(d.fetch_events()).len(), 1);
+    let other = Server::start(|r| robots_404(r).unwrap_or_else(|| html(&article("T"))));
+    let rep = run(&d, &c, &clock, &[row("h1", s.url("/a")), row("h2", s.url("/b")), row("h3", s.url("/c")), row("o1", other.url("/d"))]);
+    assert_eq!((rep.fetched, rep.deferred, rep.items.len()), (2, 1, 4), "{rep:?}");
+    assert_eq!(rep.items[1].result, "rate_stop");
+    assert!(rep.hosts_stopped[&host_of(&s)].contains("hourly_cap"), "only the capped host stops: {rep:?}");
+    assert!(!rep.hosts_stopped.contains_key(&host_of(&other)));
+    assert_eq!(rows(d.fetch_events()).len(), 2);
     assert_eq!(s.pages(), ["/a"]);
+    assert_eq!(other.pages(), ["/d"], "the other host is not starved by the cap");
+    assert_eq!(state(&d)["hosts"][host_of(&s)]["stop"]["kind"], "rate_stop");
+}
+
+#[test]
+fn a_permanent_403_stops_only_its_host_and_is_failed_when_it_repeats_on_the_next_run() {
+    let a = Server::start(|r| robots_404(r).unwrap_or_else(|| if r.path == "/forbidden" { status(403) } else { html(&article("A")) }));
+    let b = Server::start(|r| robots_404(r).unwrap_or_else(|| html(&article("B"))));
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.rate.min_interval_secs = 0.0;
+    c.rate.backoff_base_secs = 10.0;
+    c.rate.max_throttles = 3;
+    let mut first = row("f1", a.url("/forbidden"));
+    first.priority = 0.9;
+    let rep = run(&d, &c, &clock, &[first.clone(), row("a2", a.url("/ok")), row("b1", b.url("/b"))]);
+    assert_eq!((rep.blocked, rep.deferred, rep.fetched), (1, 1, 1), "{rep:?}");
+    assert_eq!(b.pages(), ["/b"], "the other host goes on");
+    assert_eq!(a.pages(), ["/forbidden", "/forbidden", "/forbidden"], "a2 waits for a later run");
+    assert_eq!(state(&d)["hosts"][host_of(&a)]["stop"]["kind"], "blocked");
+
+    // after the backoff the same URL is still 403: now it is a terminal failure, and the host's other rows go on
+    clock.now.set(clock.now.get() + 2 * 3_600_000);
+    let rep = run(&d, &c, &clock, &[first, row("a2", a.url("/ok"))]);
+    assert_eq!((rep.failed, rep.blocked, rep.fetched), (1, 0, 1), "{rep:?}");
+    assert!(rep.items[0].detail.as_deref().unwrap().contains("403"), "{rep:?}");
+    let kinds: Vec<String> = rows(d.fetch_events()).iter().map(|e| format!("{}:{}", e["id"].as_str().unwrap(), e["event"].as_str().unwrap())).collect();
+    assert_eq!(kinds, ["f1:blocked", "b1:fetched", "f1:failed", "a2:fetched"]);
+}
+
+#[test]
+fn a_403_backs_off_like_a_429() {
+    let s = Server::start(|r| robots_404(r).unwrap_or_else(|| status(403)));
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.rate.min_interval_secs = 0.0;
+    c.rate.backoff_base_secs = 10.0;
+    c.rate.max_throttles = 2;
+    let rep = run(&d, &c, &clock, &[row("x", s.url("/a"))]);
+    assert_eq!(rep.blocked, 1, "{rep:?}");
+    assert_eq!(*clock.slept.borrow(), vec![10_000], "one backoff, then blocked");
 }
 
 #[test]

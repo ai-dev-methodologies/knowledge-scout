@@ -103,7 +103,7 @@ impl HttpFetcher {
                 Verdict::Go => break,
                 Verdict::Wait(t, why) => {
                     if t - now > ms(rate.max_wait_secs) {
-                        return Err(Outcome::RateStop(format!("{key}: {} until {}", why.as_str(), format_ts(t / 1000))));
+                        return Err(Outcome::RateStop { host: Some(key.to_string()), detail: format!("{key}: {} until {}", why.as_str(), format_ts(t / 1000)) });
                     }
                     self.clock.sleep_ms(t - now);
                 }
@@ -161,12 +161,9 @@ impl HttpFetcher {
                 let until = self.limiter.record_throttle(&key, now, &self.cfg.rate);
                 self.save();
                 if self.limiter.hosts.get(&key).is_some_and(|h| h.throttles >= self.cfg.rate.max_throttles) {
-                    return Err(Outcome::Blocked(format!(
-                        "{key}: http {} (throttled or challenged {} times in a row); backing off until {}",
-                        raw.status,
-                        self.cfg.rate.max_throttles,
-                        format_ts(until / 1000)
-                    )));
+                    let detail = format!("{key}: http {} (throttled or challenged {} times in a row); backing off until {}", raw.status, self.cfg.rate.max_throttles, format_ts(until / 1000));
+                    let forbidden = !is_robots && raw.status == 403 && !raw.cf_mitigated && !looks_like_challenge(&raw);
+                    return Err(Outcome::Blocked { host: Some(key), detail, forbidden });
                 }
                 continue;
             }
@@ -254,11 +251,12 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn is_throttle(raw: &Raw) -> bool {
-    if matches!(raw.status, 429 | 403) || raw.cf_mitigated {
-        return true;
-    }
+    matches!(raw.status, 429 | 403) || raw.cf_mitigated || looks_like_challenge(raw)
+}
+
+fn looks_like_challenge(raw: &Raw) -> bool {
     let htmlish = raw.content_type.as_deref().is_none_or(|c| c.contains("html"));
-    if matches!(raw.status, 200 | 503) && htmlish && !raw.body.is_empty() && raw.body.len() < CHALLENGE_BODY_MAX {
+    if matches!(raw.status, 200 | 403 | 503) && htmlish && !raw.body.is_empty() && raw.body.len() < CHALLENGE_BODY_MAX {
         let text = String::from_utf8_lossy(&raw.body).to_ascii_lowercase();
         return CHALLENGE_MARKERS.iter().any(|m| text.contains(m));
     }

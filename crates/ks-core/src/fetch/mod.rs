@@ -44,10 +44,19 @@ pub enum Outcome {
     },
     /// robots.txt forbids it: recorded, never fetched.
     Skipped(String),
-    /// Throttled or challenged again and again: the run stops, the limiter state keeps the backoff.
-    Blocked(String),
-    /// A limit says wait longer than the run may: stop without an event, the article stays pending.
-    RateStop(String),
+    /// Throttled or challenged again and again: the run stops working on `host` (None: the row's own host or plugin),
+    /// the limiter state keeps the backoff. `forbidden`: the answers were plain 403s for this page (no challenge).
+    Blocked {
+        host: Option<String>,
+        detail: String,
+        forbidden: bool,
+    },
+    /// A limit says wait longer than the run may: the run stops working on `host` (None: the row's own) without an
+    /// event, the article stays pending.
+    RateStop {
+        host: Option<String>,
+        detail: String,
+    },
     /// The host cannot be worked on now: robots.txt answered 5xx or could not be read, or the request failed in
     /// transit (DNS, refused, reset, timeout). No event: the article stays pending, and the engine leaves the rest of
     /// `host`'s rows for a later run (RFC 9309 §2.3.1.4: an unreachable robots.txt is a temporary full disallow).

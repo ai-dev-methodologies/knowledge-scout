@@ -118,6 +118,8 @@ pub struct Collector {
     /// rule index → index in `execs`
     exec_of_rule: BTreeMap<usize, usize>,
     clock: Rc<dyn Clock>,
+    /// The latest fetch event kind per id (from the file, then this run's).
+    last_event: BTreeMap<String, FetchKind>,
 }
 
 fn safe_component(s: &str) -> bool {
@@ -138,7 +140,9 @@ impl Collector {
                 });
             }
         }
-        Ok(Collector { dir: dir.clone(), cfg: cfg.clone(), http, execs, exec_of_rule, clock })
+        let events: Vec<FetchEvent> = read_foreign_jsonl(&dir.fetch_events(), &mut vec![])?;
+        let last_event = latest_by_id(events, |e| e.id.clone()).into_iter().map(|(id, e)| (id, e.event)).collect();
+        Ok(Collector { dir: dir.clone(), cfg: cfg.clone(), http, execs, exec_of_rule, clock, last_event })
     }
 
     pub fn route(&self, url: &str) -> Route {
@@ -207,13 +211,17 @@ impl Collector {
             }
             // the queue has no "skipped" event: a robots refusal is `failed` there, and the log says why
             Outcome::Skipped(d) => (Some(ev(FetchKind::Failed)), "skipped_robots", Some(d), None),
-            Outcome::Blocked(d) => {
-                let st = stop("blocked", &own, &d);
-                (Some(ev(FetchKind::Blocked)), "blocked", Some(d), st)
+            // a plain 403 for this page in two runs in a row: the page is forbidden, not the host throttling us
+            Outcome::Blocked { detail, forbidden: true, .. } if self.last_event.get(&row.id) == Some(&FetchKind::Blocked) => {
+                (Some(ev(FetchKind::Failed)), "failed", Some(format!("{detail}; forbidden again after an earlier blocked run, so it is a failure")), None)
             }
-            Outcome::RateStop(d) => {
-                let st = stop("rate_stop", &own, &d);
-                (None, "rate_stop", Some(d), st)
+            Outcome::Blocked { host, detail, .. } => {
+                let st = stop("blocked", host.as_deref().unwrap_or(&own), &detail);
+                (Some(ev(FetchKind::Blocked)), "blocked", Some(detail), st)
+            }
+            Outcome::RateStop { host, detail } => {
+                let st = stop("rate_stop", host.as_deref().unwrap_or(&own), &detail);
+                (None, "rate_stop", Some(detail), st)
             }
             Outcome::Deferred { host, detail } => {
                 let st = stop("deferred", &host, &detail);
@@ -227,6 +235,7 @@ impl Collector {
         }
         if let Some(e) = &event {
             append_jsonl(&self.dir.fetch_events(), std::slice::from_ref(e))?;
+            self.last_event.insert(e.id.clone(), e.event);
         }
         append_jsonl(&self.dir.collect_log(), &[json!({"at": at, "id": row.id, "url": row.url, "fetcher": fetcher, "result": result, "detail": detail})])?;
         Ok((Item { id: row.id.clone(), url: row.url.clone(), fetcher: fetcher.into(), result: result.into(), detail }, stop))
@@ -260,16 +269,14 @@ impl Collector {
                 _ => {}
             }
             rep.items.push(item);
+            // only that host (or plugin) stops; the other hosts' rows go on in priority order
             if let Some(st) = stop {
-                let whole = st.kind == "blocked" || st.kind == "rate_stop" || st.kind == "login_required";
                 rep.hosts_stopped.insert(st.key, st.detail);
-                if whole {
-                    break;
-                }
             }
         }
         if !rep.hosts_stopped.is_empty() {
-            rep.stopped = Some(rep.hosts_stopped.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; "));
+            let why = |(k, v): (&String, &String)| if v.starts_with(k.as_str()) { v.clone() } else { format!("{k}: {v}") };
+            rep.stopped = Some(rep.hosts_stopped.iter().map(why).collect::<Vec<_>>().join("; "));
         }
         Ok(rep)
     }

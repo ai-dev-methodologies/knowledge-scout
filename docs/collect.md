@@ -8,7 +8,7 @@ ks collect fetch <url> --dir D                 # one URL now, through the limite
 ks collect status --dir D                      # pending, queue and event counts, per-host limiter state
 ```
 
-Exit codes: 0 ok, 2 error, 3 the run stopped early and can be resumed (a backoff, a rate cap, a signed-out plugin; the JSON says why). A dry run prints which fetcher would take each row and changes nothing.
+Exit codes: 0 ok, 2 error, 3 some rows were left for a later run (a host deferred, backed off or capped, a signed-out plugin; `stopped` and `hosts_stopped` in the JSON say which and why). A stop applies to one host (or one plugin) only: the run goes on with the other hosts' rows in priority order, and the stopped host's rows are reported as `deferred` (no event). A dry run prints which fetcher would take each row and changes nothing.
 
 Only one `ks collect` runs per directory (`D/collect.lock`). `fetch` for a URL that is not in the queue uses the topic `adhoc`; its event is recorded like any other (`ks discover` counts it as unknown).
 
@@ -43,8 +43,8 @@ collect:
     per_day: 400
     backoff_base_secs: 60       # after a 429/403/challenge: 60, 120, 240 ... s
     backoff_max_secs: 3600
-    max_throttles: 3            # throttles in a row before the run stops
-    max_wait_secs: 120          # a longer wait stops the run instead of sleeping
+    max_throttles: 3            # throttles in a row before the run stops using that host
+    max_wait_secs: 120          # a longer wait stops that host for the run instead of sleeping
   rules:                        # first matching rule wins; no match = built-in http
     - hosts: ["*.medium.com", "towardsdatascience.com"]   # `*.x.com` = x.com and its subdomains
       fetcher: exec             # or http
@@ -57,7 +57,7 @@ collect:
 
 - HTTPS only (`allow_http` is for tests). No cookies, no login, no proxy, no JavaScript. A 401/402 or a redirect to a login page is `login_required`; ks never tries to get past a wall.
 - robots.txt of the host is read once per run (up to 5 redirects). Rules of the groups for `*` and for the product token of `user_agent` both apply; the longest matching rule wins, Allow wins a tie; `*` and `$` work. A 4xx means no rules (RFC 9309 “unavailable”). A 5xx, a network error, more than 5 redirects or a redirect to a URL that is not fetched means “unreachable”: a *temporary* full disallow. The host's rows are `deferred` (no event, they stay pending) for this run, the other hosts go on, and the next run asks again. A disallowed URL is a recorded skip (`failed` event, `skipped_robots` in the log) and is never requested.
-- Every request passes the host's limiter (host and port). The wait is slept when it is at most `max_wait_secs`; otherwise the run stops with exit 3 and `stopped` names the reason and the time. 429, 403, a `cf-mitigated: challenge` header and short pages that look like a challenge (“Just a moment…”, captcha markers) back the host off exponentially. After `max_throttles` in a row the URL gets a `blocked` event and the run stops; `collect-state.json` remembers the backoff, and the next run resumes after it.
+- Every request passes the host's limiter (host and port). The wait is slept when it is at most `max_wait_secs`; otherwise the run stops working on that host (`rate_stop`, no event) and `stopped` names the reason and the time. A full `per_hour` or `per_day` cap does the same. 429, 403, a `cf-mitigated: challenge` header and short pages that look like a challenge (“Just a moment…”, captcha markers) back the host off exponentially. After `max_throttles` in a row the URL gets a `blocked` event and the run stops working on that host; `collect-state.json` remembers the backoff, and the next run resumes after it. A page that answers plain 403s (no challenge) again in the next run, after an earlier `blocked`, gets a `failed` event instead: it is forbidden, and it no longer holds up its host's queue.
 - Redirects are followed by hand, up to `max_redirects`; each hop is limited and checked against robots.txt.
 - The content type must be in `content_types`; a body over `max_bytes` (by `Content-Length` or while reading) is refused. These are `failed` events with the reason in the log. A transport failure (DNS, refused, reset, timeout, a body cut short) is not: it defers the host like an unreachable robots.txt.
 - Extraction: `<article>` (the longest), else `<main>`, else the element with the most paragraph text (text density); navigation, footers, asides, forms and scripts are dropped. The result is Markdown (headings, paragraphs, lists, code blocks, quotes, links, emphasis). Pages with less than `min_chars` of text are `noise`.
@@ -83,9 +83,9 @@ The plugin writes the article to `out_path` (any path it reports in `path` also 
 
 | Exit code | Meaning | What ks does |
 |---|---|---|
-| 0 | done; the result line says how | records the event and goes on (`blocked` stops the run) |
-| 3 | resumable stop (rate limit) | stops the run, writes no event; the article stays pending |
-| 4 | blocked or signed out | records `login_required` (if the result says so) or `blocked`, stops the run |
+| 0 | done; the result line says how | records the event and goes on (`blocked` stops using this plugin for the run) |
+| 3 | resumable stop (rate limit) | stops using this plugin for the run, writes no event; the article stays pending |
+| 4 | blocked or signed out | records `login_required` (if the result says so) or `blocked`, stops using this plugin for the run |
 | other, a timeout, no result line | failure | `failed` event with the reason (and the last stderr line) |
 
 The plugin owns its own rate limiting (research's Medium fetcher keeps `work/collector/rate_state.json`); ks only guarantees one plugin call at a time per directory. A script is never run through its shebang: `exec` starts with an interpreter, e.g. `[python3, medium_fetcher.py]`.

@@ -117,6 +117,14 @@ fn the_exec_plugin_protocol_maps_to_events_and_stops() {
     let kinds: Vec<&str> = ev.iter().map(|e| e["event"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["fetched", "noise", "login_required", "failed", "failed", "failed"], "the rate stop (e4) wrote no event");
     assert_eq!((ev[0]["path"].as_str(), ev[0]["sha256"].as_str(), ev[0]["title"].as_str()), (Some("articles/mem/e1.md"), Some("feedface"), Some("From the plugin")));
+
+    // in a run, a signed-out plugin stops only itself: its other rows are deferred, an http row still goes on
+    let mut col = Collector::new(&d, &c, Rc::new(SystemClock)).unwrap();
+    let mut http_row = row("h9", "x");
+    http_row.url = "ftp://elsewhere.example/x".into();
+    let rep = col.run(&[row("e8", "signed-out"), row("e9", "ok"), http_row], None, false).unwrap();
+    assert_eq!((rep.login_required, rep.deferred, rep.failed), (1, 1, 1), "{rep:?}");
+    assert!(rep.hosts_stopped.contains_key("exec#0"), "{rep:?}");
 }
 
 #[test]

@@ -4,8 +4,8 @@
 //! stdin: `{"version":1,"op":"fetch","id","url","topic","out_path"}` (one line). The program writes the article to
 //! `out_path` (Markdown with the front matter of docs/collect.md) and prints one JSON line on stdout:
 //! `{"type":"result","event":"fetched|failed|noise|login_required|blocked","path"?,"sha256"?,"title"?,"detail"?}`.
-//! Exit codes: 0 done (the result says how), 3 resumable stop (rate limit): the run stops, the article stays
-//! pending; 4 blocked or signed out: the result's event is recorded and the run stops. Anything else is a failure.
+//! Exit codes: 0 done (the result says how), 3 resumable stop (rate limit): the run stops using this plugin, the
+//! article stays pending; 4 blocked or signed out: the result's event is recorded and the run stops using this plugin. Anything else is a failure.
 use super::{FetchRequest, Fetcher, Outcome};
 use crate::discovery::provider::{run_exec, stderr_last};
 use serde::Deserialize;
@@ -50,12 +50,12 @@ impl Fetcher for ExecFetcher {
         let result =
             String::from_utf8(run.stdout).ok().and_then(|s| s.lines().rev().find(|l| !l.trim().is_empty()).and_then(|l| serde_json::from_str::<ResultLine>(l).ok())).filter(|r| r.kind == "result");
         match (run.code, result) {
-            (Some(3), r) => Outcome::RateStop(format!("exec: rate limited{}", r.and_then(|r| r.detail).map(|d| format!(" ({d})")).unwrap_or_default())),
+            (Some(3), r) => Outcome::RateStop { host: None, detail: format!("exec: rate limited{}", r.and_then(|r| r.detail).map(|d| format!(" ({d})")).unwrap_or_default()) },
             (Some(4), r) => {
                 let detail = r.as_ref().and_then(|r| r.detail.clone()).unwrap_or_else(|| "blocked or signed out".into());
                 match r.map(|r| r.event).as_deref() {
                     Some("login_required") => Outcome::LoginRequired { detail, stop: true },
-                    _ => Outcome::Blocked(format!("exec: {detail}")),
+                    _ => Outcome::Blocked { host: None, detail: format!("exec: {detail}"), forbidden: false },
                 }
             }
             (Some(0), Some(r)) => self.outcome(req, r),
@@ -80,7 +80,7 @@ impl ExecFetcher {
             "failed" => Outcome::Failed(format!("exec: {detail}")),
             "noise" => Outcome::Noise(format!("exec: {detail}")),
             "login_required" => Outcome::LoginRequired { detail, stop: false },
-            "blocked" => Outcome::Blocked(format!("exec: {detail}")),
+            "blocked" => Outcome::Blocked { host: None, detail: format!("exec: {detail}"), forbidden: false },
             other => Outcome::Failed(format!("exec: protocol: unknown event {other:?}")),
         }
     }
