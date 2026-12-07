@@ -68,8 +68,25 @@ fn collapse(t: &str) -> String {
     out
 }
 
+/// The text a reader sees: text nodes under `el`, without those inside script, style, noscript and the other skipped
+/// elements.
+fn visible_text(el: ElementRef) -> String {
+    fn walk(el: ElementRef, out: &mut String) {
+        for child in el.children() {
+            match child.value() {
+                Node::Text(t) => out.push_str(t),
+                Node::Element(e) if !SKIP.contains(&e.name()) => walk(ElementRef::wrap(child).expect("an element node"), out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = String::new();
+    walk(el, &mut out);
+    out
+}
+
 fn text_of(el: ElementRef) -> String {
-    collapse(&el.text().collect::<String>()).trim().to_string()
+    collapse(&visible_text(el)).trim().to_string()
 }
 
 fn skipped(el: ElementRef) -> bool {
@@ -178,7 +195,7 @@ fn block(el: ElementRef, name: &str, cx: &Ctx, blocks: &mut Vec<String>) {
             }
         }
         "pre" => {
-            let t: String = el.text().collect();
+            let t = visible_text(el);
             if !t.trim().is_empty() {
                 blocks.push(format!("```\n{}\n```", t.trim_matches('\n').trim_end()));
             }
@@ -316,6 +333,29 @@ mod tests {
         for dropped in ["Subscribe", "Home", "Copyright", "tracking"] {
             assert!(!x.markdown.contains(dropped), "{dropped} leaked: {}", x.markdown);
         }
+    }
+
+    #[test]
+    fn script_style_and_noscript_text_never_leaks_through_cells_or_pre() {
+        let html = format!(
+            r#"<body><article><p>{PARA}</p><table><tr><td><style>.leak{{color:red}}</style>cell one</td><th><script>var SECRET = 1;</script>head</th></tr></table>
+            <pre><script>var PRESECRET = 2;</script>let x = 1;</pre><p>Shown <noscript>NOSCRIPT text</noscript>here.</p></article></body>"#
+        );
+        let x = extract(&html, &base());
+        for leaked in [".leak", "SECRET", "PRESECRET", "NOSCRIPT"] {
+            assert!(!x.markdown.contains(leaked), "{leaked} leaked: {}", x.markdown);
+        }
+        assert!(x.markdown.contains("cell one | head") && x.markdown.contains("let x = 1;"), "{}", x.markdown);
+    }
+
+    #[test]
+    fn script_text_does_not_make_an_article_the_longest() {
+        let json = "x".repeat(5000);
+        let html = format!(
+            r#"<body><article><script type="application/ld+json">{{"a":"{json}"}}</script><p>Tiny teaser.</p></article><article><h1>Real</h1><p>{PARA}</p><p>{PARA} Two.</p></article></body>"#
+        );
+        let x = extract(&html, &base());
+        assert!(x.markdown.contains("# Real"), "{}", x.markdown);
     }
 
     #[test]
