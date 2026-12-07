@@ -36,7 +36,7 @@ So the real question is not "RAG or not" but "what finds the candidates". The re
 - **Conditions of that number.** 50 queries, 59 expected cards, a private evaluation set, one judge, one run, so the margin is large (roughly 9 percentage points). The search terms were chosen with the vocabulary list in view. The real `/ks:search` skill does not show the list, so real use is likely lower; it has not been measured. In one logged real use, 9 of 12 query terms were not in the vocabulary.
 - **Not on a card, not found.** Details dropped when an article was shortened to a card cannot be found by any card search. Articles that were never turned into cards cannot be found at all.
 - **The vocabulary needs care.** New cards bring new terms, and a changed vocabulary means rebuilding the index and restarting the MCP server.
-- **Ranking counts matched terms.** Three common terms can outrank one rare, decisive term. With few matches per query this is invisible; with many more cards it may matter. Not measured.
+- **Ranking is lexical.** Cards are scored BM25-style (rare terms and words weigh more, title words more again; see [ARCHITECTURE.md](../ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)). Words still have to match: a Korean question does not reach an English title by meaning.
 - **A search takes effort.** One measured run took 58 seconds and about $0.60 of model usage. It suits a few searches a day by a person.
 
 ## Signs that it is time to move to RAG or a vector database

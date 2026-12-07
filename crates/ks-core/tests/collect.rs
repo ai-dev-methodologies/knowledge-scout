@@ -72,7 +72,9 @@ fn output_shape_and_scope_count() {
     // Field order is part of the output contract (same as the node collector).
     let s = serde_json::to_string(&res[0]).unwrap();
     assert!(
-        s.starts_with(r#"{"qid":"Q1","scope":{"l1_cards":7},"candidates":[{"card_key":"k-a","path":"p/a.md","title":"Session store notes","matched_terms":["redis","ttl"],"text_hits":[],"rank":1},"#),
+        s.starts_with(
+            r#"{"qid":"Q1","scope":{"l1_cards":7},"candidates":[{"card_key":"k-f","path":"p/f.md","title":"Redis Stack in practice","matched_terms":[],"text_hits":["redis stack"],"rank":1},"#
+        ),
         "{s}"
     );
 }
@@ -87,10 +89,13 @@ fn scope_counts_only_cards_without_skip_reason() {
 }
 
 #[test]
-fn q1_ranking_matched_then_hits_then_rarest_then_key() {
-    // a: 2 matched | g: 1 matched + 1 hit | b: redis (df 2) | c,d: ttl (df 4, tie -> key) | e,f: no match, 1 hit each (tie -> key)
+fn q1_ranking_by_score_then_matched_then_hits_then_key() {
+    // n = 7. idf: term redis (df 2) 1.163, term ttl (df 4) 0.575; text "redis stack" (df 1) 1.674, text "ttl" (df 2) 1.163.
+    // A hit's tf saturates as tf * 2.2 / (tf + 1.2); a title occurrence adds 0.5 to tf.
+    // f: "redis stack" in the title (tf 1.5) 2.046 | g: ttl term + "ttl" in the title 1.996 | a: both terms 1.738 |
+    // b: redis term 1.163 = e: "ttl" in the limits 1.163 (tie -> more matched terms) | c,d: ttl term 0.575 (tie -> key)
     let q = &run(40)[0];
-    assert_eq!(keys(q), ["k-a", "k-g", "k-b", "k-c", "k-d", "k-e", "k-f"]);
+    assert_eq!(keys(q), ["k-f", "k-g", "k-a", "k-b", "k-e", "k-c", "k-d"]);
     assert_eq!(q.candidates.iter().map(|c| c.rank).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7]);
 }
 
@@ -155,7 +160,7 @@ fn tokenizer_splits_on_non_letter_non_digit_unicode_and_counts_utf16_length() {
 #[test]
 fn limit_truncates_after_ranking() {
     let q = &run(2)[0];
-    assert_eq!(keys(q), ["k-a", "k-g"]);
+    assert_eq!(keys(q), ["k-f", "k-g"]);
     assert_eq!(q.scope.l1_cards, 7);
     assert_eq!(run(40)[0].candidates.len(), 7);
 }
@@ -279,4 +284,76 @@ fn unknown_terms_lists_the_query_terms_the_vocabulary_does_not_resolve() {
     let q = vec![Query { qid: "U".into(), query: "x".into(), terms: Some(vec!["zzz".into()]) }];
     let s = serde_json::to_string(&collect(&cards(), &vocab(), &q, 40)[0]).unwrap();
     assert!(s.ends_with(r#""candidates":[],"unknown_terms":["zzz"]}"#), "{s}");
+}
+
+// ---------- known-item ranking: multi-word terms, Korean particles, title over term-only ----------
+
+fn agent_vocab() -> Vocab {
+    Vocab::from_json(
+        r#"{"version":1,"terms":[
+      {"term":"claude","facet":"entity","aliases":[]},
+      {"term":"claude-code","facet":"entity","aliases":[]},
+      {"term":"agent-memory","facet":"domain","aliases":[]},
+      {"term":"model-context-protocol","facet":"technique","aliases":["mcp"]},
+      {"term":"redis","facet":"entity","aliases":[]}]}"#,
+        "t",
+    )
+    .unwrap()
+}
+fn plain(q: &str) -> Query {
+    Query { qid: "K".into(), query: q.into(), terms: None }
+}
+
+#[test]
+fn a_multi_word_phrase_in_the_query_resolves_to_the_longest_vocabulary_term() {
+    let v = agent_vocab();
+    // "claude code" is one term; the bare "claude" is not added for the words it consumed
+    assert_eq!(query_terms(&plain("Shipping a Claude Code plugin in a weekend"), &v).canon, ["claude-code"]);
+    // a three-word phrase, and a word that is a term on its own when no longer phrase covers it
+    assert_eq!(query_terms(&plain("Model Context Protocol with Claude and Redis Agent Memory"), &v).canon, ["model-context-protocol", "claude", "redis", "agent-memory"]);
+    // the text words are unchanged: every word still matches as text
+    assert_eq!(query_terms(&plain("Claude Code agents"), &v).text_terms, ["claude", "code", "agents"]);
+    // explicit terms are resolved whole, as before
+    let t = query_terms(&Query { qid: "K".into(), query: "x".into(), terms: Some(vec!["claude".into(), "code".into()]) }, &v);
+    assert_eq!(t.canon, ["claude"]);
+}
+
+#[test]
+fn korean_particles_are_stripped_from_query_words() {
+    let v = agent_vocab();
+    let t = query_terms(&plain("Redis로 캐시들이 메모리를 비워 세션을 유지하는 방법"), &v);
+    assert_eq!(t.canon, ["redis"]);
+    assert_eq!(t.text_terms, ["redis", "캐시", "메모리", "비워", "세션", "유지하는", "방법"]);
+    // a stem shorter than two characters keeps its last syllable ("평가" is a word, not 평 + 가), a 하/되 verb keeps its
+    // ending ("유지하는" above); two particles at most
+    assert_eq!(query_terms(&plain("평가 정의 에이전트에서는 Claude Code로"), &v).text_terms, ["평가", "정의", "에이전트", "claude", "code"]);
+    assert_eq!(query_terms(&plain("Claude Code로"), &v).canon, ["claude-code"]);
+    // explicit terms are taken as given
+    let t = query_terms(&Query { qid: "K".into(), query: "x".into(), terms: Some(vec!["메모리를".into()]) }, &v);
+    assert_eq!(t.text_terms, ["메모리를"]);
+}
+
+#[test]
+fn a_card_whose_title_matches_the_query_outranks_cards_that_only_share_a_term() {
+    let v = agent_vocab();
+    // the known item does not carry the `claude` term the query resolves to; ten other cards do
+    let mut cs: Vec<Card> = (0..10).map(|i| kw(title(base(&format!("t{i}")), &format!("Notes on Claude number {i}")), &["claude"])).collect();
+    cs.push(kw(title(base("known"), "Why Claude Agents Lose the Shared Plan Between Sessions"), &["redis"]));
+    let res = collect(&cs, &v, &[plain("Why Claude Agents Lose the Shared Plan Between Sessions")], 40);
+    assert_eq!(res[0].candidates[0].card_key, "k-known", "{:?}", keys(&res[0]));
+    // the evidence is still reported: the known item matched words, the others the term
+    assert!(res[0].candidates[0].matched_terms.is_empty());
+    assert_eq!(res[0].candidates[1].matched_terms, ["claude"]);
+}
+
+#[test]
+fn a_korean_query_with_particles_finds_the_card_by_its_stems() {
+    let v = agent_vocab();
+    let mut target = kw(title(base("r"), "Redis Session Store Basics"), &["redis", "agent-memory"]);
+    target.summary = vec!["메모리 상태 저장 방법을 다룬다.".into()];
+    let other = kw(title(base("o"), "Other notes"), &["claude"]);
+    let res = collect(&[other, target], &v, &[plain("Redis로 메모리를 만드는 방법")], 40);
+    assert_eq!(keys(&res[0])[0], "k-r");
+    assert_eq!(res[0].candidates[0].matched_terms, ["redis"]);
+    assert_eq!(res[0].candidates[0].text_hits, ["redis", "메모리", "방법"]);
 }

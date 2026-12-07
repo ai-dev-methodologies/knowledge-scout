@@ -790,7 +790,7 @@ impl Index {
             .zip(&ids_per_query)
             .map(|((q, t), ids)| {
                 let subset: Vec<&Entry> = ids.iter().filter_map(|id| by_id.get(id.as_str()).map(|&i| &entries[i])).collect();
-                let found: Vec<Found> = rank_entries(&subset, t, limit, &|term| df.get(term).copied().unwrap_or(0));
+                let found: Vec<Found> = rank_entries(&subset, t, l1_cards, limit, &|term| df.get(term).copied().unwrap_or(0));
                 Ranking { qid: q.qid.clone(), l1_cards, found, unknown_terms: unknown_terms(t, vocab) }
             })
             .collect())
