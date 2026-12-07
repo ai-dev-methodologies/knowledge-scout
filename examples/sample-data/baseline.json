@@ -9,8 +9,8 @@
   "k": 10,
   "depth": 40,
   "macro": {
-    "mrr": 0.933333,
-    "ndcg@10": 0.9375,
+    "mrr": 0.95,
+    "ndcg@10": 0.95,
     "recall@10": 0.95
   },
   "by_type": {
@@ -41,8 +41,8 @@
     "hard-negative": {
       "queries": 4,
       "macro": {
-        "mrr": 0.833333,
-        "ndcg@10": 0.875,
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
         "recall@10": 1.0
       }
     },
@@ -72,8 +72,8 @@
     }
   },
   "latency_ms": {
-    "p50": 2.081,
-    "p95": 3.042
+    "p50": 2.372,
+    "p95": 7.254
   },
   "queries": [
     {
@@ -593,13 +593,13 @@
       "type": "hard-negative",
       "relevant": 1,
       "metrics": {
-        "mrr": 0.333333,
-        "ndcg@10": 0.5,
+        "mrr": 1.0,
+        "ndcg@10": 1.0,
         "recall@10": 1.0
       },
-      "first_relevant_rank": 3,
+      "first_relevant_rank": 1,
       "ranks": {
-        "3c666e80b3b537c0": 3
+        "3c666e80b3b537c0": 1
       }
     },
     {
