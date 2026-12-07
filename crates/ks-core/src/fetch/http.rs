@@ -21,7 +21,8 @@ use std::rc::Rc;
 use std::time::Duration;
 use url::Url;
 
-const ROBOTS_MAX: u64 = 512 << 10;
+/// RFC 9309 §2.5: the parsing limit must be at least 500 KiB. A larger robots.txt is parsed up to here, never refused.
+pub const ROBOTS_MAX: u64 = 500 << 10;
 const ERROR_BODY_MAX: u64 = 64 << 10;
 const CHALLENGE_BODY_MAX: usize = 20_000;
 const CHALLENGE_MARKERS: &[&str] = &["just a moment...", "attention required! | cloudflare", "g-recaptcha", "cf-challenge", "verify you are human", "unusual traffic from your computer"];
@@ -131,7 +132,9 @@ impl HttpFetcher {
             refused: None,
         };
         let limit = if is_robots { ROBOTS_MAX } else { self.cfg.max_bytes };
-        if (200..300).contains(&status) {
+        if (200..300).contains(&status) && is_robots {
+            raw.body = robots_prefix(resp.body_mut().as_reader()).map_err(|e| format!("reading robots.txt failed: {e}"))?;
+        } else if (200..300).contains(&status) {
             if !is_robots && !content_type.as_deref().is_some_and(|c| self.cfg.content_types.iter().any(|t| t.eq_ignore_ascii_case(c))) {
                 raw.refused = Some(format!("content-type {} is not accepted", content_type.as_deref().unwrap_or("(none)")));
             } else if length.is_some_and(|l| l > limit) {
@@ -239,6 +242,20 @@ impl HttpFetcher {
             Err(e) => Outcome::Failed(format!("{}: {e}", req.out_path.display())),
         }
     }
+}
+
+/// The first `ROBOTS_MAX` bytes of a robots.txt. When the file is longer, the line the limit cuts is dropped: its
+/// first bytes could be a shorter, wider rule than the line says (`Allow: /se` of `Allow: /secret-x`).
+fn robots_prefix(r: impl std::io::Read) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut body = Vec::new();
+    r.take(ROBOTS_MAX + 1).read_to_end(&mut body)?;
+    if body.len() as u64 > ROBOTS_MAX {
+        body.truncate(ROBOTS_MAX as usize);
+        let keep = body.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        body.truncate(keep);
+    }
+    Ok(body)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

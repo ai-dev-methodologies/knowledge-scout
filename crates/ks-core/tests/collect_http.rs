@@ -502,3 +502,51 @@ fn hosts_route_to_the_first_matching_rule_and_the_rest_to_http() {
     assert_eq!(col.route("https://blog.example.com/a"), Route::Http);
     assert_eq!(col.route("https://notmedium.com/a"), Route::Http);
 }
+
+/// robots.txt text: `head`, then comment filler up to `at` bytes, then `tail`.
+fn big_robots(head: &str, at: usize, tail: &str) -> String {
+    let mut s = head.to_string();
+    while s.len() + 40 < at {
+        s += "# filler filler filler filler filler\n";
+    }
+    s += &"#".repeat(at - s.len() - 1);
+    s += "\n";
+    s + tail
+}
+const KIB500: usize = 500 << 10;
+
+#[test]
+fn a_robots_txt_over_500_kib_keeps_the_rules_of_its_first_500_kib() {
+    let txt = big_robots("User-agent: *\nDisallow: /secret\n", KIB500 + (20 << 10), "Disallow: /late\n");
+    for close_delimited in [false, true] {
+        let t = txt.clone();
+        let s = Server::start(move |r| {
+            if r.path == "/robots.txt" {
+                let mut h = html(&t);
+                h.close_delimited = close_delimited;
+                h
+            } else {
+                html(&article("T"))
+            }
+        });
+        let (d, clock) = (tmp(), FakeClock::new());
+        let rep = run(&d, &cfg(), &clock, &[row("s1", s.url("/secret")), row("l1", s.url("/late")), row("o1", s.url("/ok"))]);
+        assert_eq!((rep.skipped_robots, rep.fetched), (1, 2), "close_delimited {close_delimited}: {rep:?}");
+        assert_eq!(s.pages(), ["/late", "/ok"], "the Disallow in the first 500 KiB holds; the one after the limit is not read");
+    }
+}
+
+#[test]
+fn a_rule_just_inside_500_kib_applies_and_a_line_cut_by_the_limit_is_dropped() {
+    // the last full line ends just before 500 KiB; the next line ("Allow: /secret-x...") is cut by the limit, and its
+    // first bytes ("Allow: /se") must not become a rule that would allow /secret
+    let head = "User-agent: *\nDisallow: /s\n";
+    let mut txt = big_robots(head, KIB500 - 25, "Disallow: /end\n");
+    txt += "Allow: /secret-and-much-more-than-fits\n";
+    assert!(txt[..KIB500].ends_with("\nAllow: /se"), "{:?}", &txt[KIB500 - 30..KIB500]);
+    let s = Server::start(move |r| if r.path == "/robots.txt" { html(&txt) } else { html(&article("T")) });
+    let (d, clock) = (tmp(), FakeClock::new());
+    let rep = run(&d, &cfg(), &clock, &[row("e1", s.url("/end")), row("s1", s.url("/secret")), row("o1", s.url("/ok"))]);
+    assert_eq!((rep.skipped_robots, rep.fetched), (2, 1), "{rep:?}");
+    assert_eq!(s.pages(), ["/ok"]);
+}
