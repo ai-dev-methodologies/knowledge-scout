@@ -88,6 +88,8 @@ The plugin writes the article to `out_path` and prints one JSON line on stdout; 
 | 4 | blocked or signed out | records `login_required` (if the result says so) or `blocked`, stops using this plugin for the run |
 | other, a timeout, no result line | failure | `failed` event with the reason (and the last stderr line) |
 
+The run is done when the plugin process exits and its pipes are drained; a helper it started in another process group (a browser launched with `setsid`) that still holds stdout open does not delay the result. Helpers should still close or redirect their stdio.
+
 The plugin owns its own rate limiting (research's Medium fetcher keeps `work/collector/rate_state.json`); ks only guarantees one plugin call at a time per directory. A script is never run through its shebang: `exec` starts with an interpreter, e.g. `[python3, medium_fetcher.py]`.
 
 ## Not in this version

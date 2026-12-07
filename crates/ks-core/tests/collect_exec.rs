@@ -58,6 +58,17 @@ fn fake_fetcher() -> i32 {
             1
         }
         "silent" => 0,
+        "daemon" => {
+            // a helper in its own process group (the group kill does not reach it) inherits stdout and keeps it open
+            use std::os::unix::process::CommandExt;
+            // never waited for on purpose: the plugin exits and leaves the helper behind, which is the case under test
+            #[allow(clippy::zombie_processes)]
+            std::process::Command::new("/bin/sleep").arg("8").process_group(0).spawn().unwrap();
+            std::fs::create_dir_all(std::path::Path::new(out).parent().unwrap()).unwrap();
+            std::fs::write(out, "body").unwrap();
+            say(json!({"type": "result", "event": "fetched"}));
+            0
+        }
         "escape" => {
             say(json!({"type": "result", "event": "fetched", "path": "/etc/hosts"}));
             0
@@ -222,4 +233,15 @@ fn a_redirect_into_a_host_an_exec_rule_owns_is_handed_to_that_plugin() {
     assert_eq!(*log.lock().unwrap(), ["/robots.txt", "/go"]);
     let st: Value = serde_json::from_str(&std::fs::read_to_string(d.collect_state()).unwrap()).unwrap();
     assert!(st["hosts"].as_object().unwrap().keys().all(|k| !k.starts_with("localhost")), "the http limiter never booked the plugin's host: {st}");
+}
+
+#[test]
+fn a_finished_plugin_whose_helper_still_holds_stdout_is_not_a_timeout() {
+    std::env::set_var(FAKE, "1");
+    let (d, c) = setup(6);
+    let mut col = Collector::new(&d, &c, Rc::new(SystemClock)).unwrap();
+    let t = std::time::Instant::now();
+    let (it, _) = col.collect_one(&row("dm", "daemon")).unwrap();
+    assert_eq!(it.result, "fetched", "{it:?}");
+    assert!(t.elapsed().as_secs_f64() < 3.0, "done when the plugin exited, not at the 6 s timeout: {:?}", t.elapsed());
 }

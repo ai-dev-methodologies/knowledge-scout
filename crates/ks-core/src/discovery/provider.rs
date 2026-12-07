@@ -295,7 +295,7 @@ fn exited(pid: i32) -> std::io::Result<bool> {
 }
 
 /// Read stdout (all of it) and stderr (its last `STDERR_TAIL` bytes) until the provider `pid` has exited and stdout
-/// is at EOF, or until `deadline`. Both pipes are drained the whole time, so a provider never blocks on a full pipe
+/// is at EOF or drained (nothing more to read once it exited), or until `deadline`. Both pipes are drained the whole time, so a provider never blocks on a full pipe
 /// or writes into a closed one. When the provider exits, its process group is killed: a helper it left behind cannot
 /// keep the pipes open.
 fn read_output(pid: i32, out: std::process::ChildStdout, err: std::process::ChildStderr, deadline: std::time::Instant, stdout: &mut Vec<u8>, stderr: &mut Vec<u8>) -> std::io::Result<Ended> {
@@ -326,12 +326,18 @@ fn read_output(pid: i32, out: std::process::ChildStdout, err: std::process::Chil
             std::thread::sleep(std::time::Duration::from_millis(wait_ms as u64));
             continue;
         }
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) } < 0 {
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) };
+        if ready < 0 {
             let e = std::io::Error::last_os_error();
             if e.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(e);
+        }
+        if ready == 0 && gone {
+            // the provider has exited, so everything it wrote is already in the pipes, and they are drained: a helper
+            // that left the process group and still holds a pipe open cannot hold the result back until the timeout
+            return Ok(Ended::Done);
         }
         for f in fds.iter().filter(|f| f.revents != 0) {
             // poll said readable or hung up: one read returns what is there without blocking, 0 at EOF
