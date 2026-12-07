@@ -550,3 +550,72 @@ fn a_rule_just_inside_500_kib_applies_and_a_line_cut_by_the_limit_is_dropped() {
     assert_eq!((rep.skipped_robots, rep.fetched), (2, 1), "{rep:?}");
     assert_eq!(s.pages(), ["/ok"]);
 }
+
+#[test]
+fn non_public_addresses_are_refused_before_connecting_even_with_the_test_switch_on() {
+    let s = Server::start(|_| html(&article("T")));
+    let port = s.base.rsplit(':').next().unwrap().to_string();
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.timeout_secs = 2;
+    let urls = [
+        "http://10.0.0.1/x".to_string(),
+        "http://169.254.169.254/latest/meta-data".into(),
+        "http://192.168.1.1/x".into(),
+        "http://172.16.0.1/x".into(),
+        "http://100.64.0.1/x".into(),
+        "http://[fe80::1]/x".into(),
+        "http://[fd00::1]/x".into(),
+        format!("http://[::1]:{port}/x"),
+        format!("http://[::ffff:127.0.0.1]:{port}/x"),
+        format!("http://127.0.0.2:{port}/x"),
+        format!("http://0.0.0.0:{port}/x"),
+        format!("http://[::]:{port}/x"),
+        format!("http://localhost:{port}/x"),
+    ];
+    let rs: Vec<QueueRow> = urls.iter().enumerate().map(|(i, u)| row(&format!("p{i}"), u.clone())).collect();
+    let t = std::time::Instant::now();
+    let rep = run(&d, &c, &clock, &rs);
+    assert_eq!((rep.failed, rep.deferred), (urls.len(), 0), "{rep:#?}");
+    for it in &rep.items {
+        assert!(it.detail.as_deref().unwrap().contains("not a public address"), "{it:?}");
+    }
+    assert!(s.log.lock().unwrap().is_empty(), "nothing reached the server through another loopback form");
+    assert!(t.elapsed().as_secs() < 2, "refused before connecting, not after a timeout");
+    assert!(!d.collect_state().exists() || state(&d)["hosts"].as_object().unwrap().keys().all(|k| k.contains("localhost")), "no request was booked for an IP literal");
+}
+
+#[test]
+fn a_redirect_to_a_private_address_or_to_a_name_that_resolves_to_one_is_refused() {
+    let port = Arc::new(Mutex::new(String::new()));
+    let p2 = port.clone();
+    let s = Server::start(move |r| {
+        robots_404(r).unwrap_or_else(|| match r.path.as_str() {
+            "/r1" => redirect(&format!("http://localhost:{}/admin", p2.lock().unwrap())),
+            "/r2" => redirect("http://10.1.2.3/admin"),
+            "/r3" => redirect(&format!("http://[::ffff:7f00:1]:{}/admin", p2.lock().unwrap())),
+            _ => html("<html><body><article><p>INTERNAL ADMIN PAGE</p></article></body></html>"),
+        })
+    });
+    *port.lock().unwrap() = s.base.rsplit(':').next().unwrap().to_string();
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.timeout_secs = 2;
+    c.min_chars = 1;
+    let rep = run(&d, &c, &clock, &[row("r1", s.url("/r1")), row("r2", s.url("/r2")), row("r3", s.url("/r3"))]);
+    assert_eq!(rep.failed, 3, "{rep:#?}");
+    assert!(rep.items.iter().all(|it| it.detail.as_deref().unwrap().contains("not a public address")), "{rep:#?}");
+    assert!(!s.pages().contains(&"/admin".to_string()), "{:?}", s.pages());
+    assert!(!d.path().join("articles").exists());
+}
+
+#[test]
+fn the_loopback_test_switch_is_off_by_default_and_https_to_loopback_is_refused_without_a_connection() {
+    assert!(!CollectConfig::default().allow_http);
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.allow_http = false;
+    let rep = run(&d, &c, &clock, &[row("l1", "https://127.0.0.1:9/x".into())]);
+    assert_eq!(rep.failed, 1, "{rep:?}");
+    assert!(rep.items[0].detail.as_deref().unwrap().contains("not a public address"), "not a connection error: {rep:?}");
+}

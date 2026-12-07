@@ -33,7 +33,8 @@ pub struct CollectConfig {
     /// Where articles are written (`<out>/<topic>/<id>.md`), relative to the discovery directory.
     pub out: PathBuf,
     pub user_agent: String,
-    /// Allow plain `http://` URLs. Off: only HTTPS is fetched. (On only for a local test server.)
+    /// TEST ONLY (off by default): allow plain `http://` URLs and the literal host `127.0.0.1`, for the in-process
+    /// test server. Off: only HTTPS to public addresses is fetched (`fetch::addr`).
     pub allow_http: bool,
     pub timeout_secs: u64,
     pub max_redirects: u32,

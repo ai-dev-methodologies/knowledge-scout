@@ -7,6 +7,7 @@
 //! ─▶ D/fetch-events.jsonl (contract v1 §10)   D/collect-log.jsonl (why, for people)   D/collect-state.json (limiter)
 //! ```
 //! Only one `ks collect` runs per directory (a lock file), so no host is ever requested twice at once.
+pub mod addr;
 pub mod engine;
 pub mod exec;
 pub mod extract;

@@ -6,6 +6,7 @@
 //! the run stops and the limiter file remembers the backoff, so the next run resumes politely. Redirects are followed
 //! by hand (capped), so each hop is limited and checked against robots.txt too. Nothing here logs in or gets round a
 //! wall: a 401/402 or a redirect to a login page is `login_required`.
+use super::addr::{literal_refusal, GuardedResolver};
 use super::extract::{extract, front_matter, Meta};
 use super::limiter::{HostStop, Limiter, Verdict};
 use super::robots::{product_token, Robots};
@@ -38,6 +39,13 @@ pub struct HttpFetcher {
     token: String,
 }
 
+enum SendError {
+    /// DNS, connect, TLS, reset, timeout, a body cut short: may work later.
+    Transport(String),
+    /// The host resolves to an address that is not public: never.
+    Refused(String),
+}
+
 struct Raw {
     status: u16,
     location: Option<String>,
@@ -64,15 +72,17 @@ fn ms(secs: f64) -> i64 {
 impl HttpFetcher {
     /// Loads the limiter state from `state_path` (a damaged file is an error, never reset silently).
     pub fn new(cfg: CollectConfig, state_path: &Path, clock: Rc<dyn Clock>) -> Result<HttpFetcher> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(cfg.timeout_secs)))
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .proxy(None)
             .user_agent(cfg.user_agent.clone())
-            .build()
-            .into();
+            .build();
+        // every resolved address is checked, and only checked addresses are connected to (see `addr`)
+        let resolver = GuardedResolver { inner: Default::default(), test_loopback: cfg.allow_http };
+        let agent = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), resolver);
         let token = product_token(&cfg.user_agent);
         Ok(HttpFetcher { limiter: Limiter::load(state_path)?, state_path: state_path.to_path_buf(), cfg, clock, robots: HashMap::new(), agent, token })
     }
@@ -117,8 +127,12 @@ impl HttpFetcher {
         Ok(())
     }
 
-    fn send(&self, url: &Url, is_robots: bool) -> std::result::Result<Raw, String> {
-        let mut resp = self.agent.get(url.as_str()).header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1").call().map_err(|e| format!("request failed: {e}"))?;
+    fn send(&self, url: &Url, is_robots: bool) -> std::result::Result<Raw, SendError> {
+        let mut resp = self.agent.get(url.as_str()).header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1").call().map_err(|e| match e {
+            // the address guard refused the host: permanent, not a transport failure
+            ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied && io.to_string().contains(super::addr::REFUSED) => SendError::Refused(io.to_string()),
+            e => SendError::Transport(format!("request failed: {e}")),
+        })?;
         let status = resp.status().as_u16();
         let header = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
         let content_type = header("content-type").map(|c| c.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
@@ -133,7 +147,7 @@ impl HttpFetcher {
         };
         let limit = if is_robots { ROBOTS_MAX } else { self.cfg.max_bytes };
         if (200..300).contains(&status) && is_robots {
-            raw.body = robots_prefix(resp.body_mut().as_reader()).map_err(|e| format!("reading robots.txt failed: {e}"))?;
+            raw.body = robots_prefix(resp.body_mut().as_reader()).map_err(|e| SendError::Transport(format!("reading robots.txt failed: {e}")))?;
         } else if (200..300).contains(&status) {
             if !is_robots && !content_type.as_deref().is_some_and(|c| self.cfg.content_types.iter().any(|t| t.eq_ignore_ascii_case(c))) {
                 raw.refused = Some(format!("content-type {} is not accepted", content_type.as_deref().unwrap_or("(none)")));
@@ -143,7 +157,7 @@ impl HttpFetcher {
                 match resp.body_mut().with_config().limit(limit).read_to_vec() {
                     Ok(b) => raw.body = b,
                     Err(ureq::Error::BodyExceedsLimit(_)) => raw.refused = Some(format!("too large: more than {limit} bytes")),
-                    Err(e) => return Err(format!("reading the body failed: {e}")),
+                    Err(e) => return Err(SendError::Transport(format!("reading the body failed: {e}"))),
                 }
             }
         } else if status >= 400 {
@@ -158,7 +172,10 @@ impl HttpFetcher {
         loop {
             self.acquire(&key)?;
             // a transport failure (DNS, refused, reset, timeout, a body cut short) says nothing about the page
-            let raw = self.send(url, is_robots).map_err(|detail| Outcome::Deferred { host: key.clone(), detail })?;
+            let raw = self.send(url, is_robots).map_err(|e| match e {
+                SendError::Transport(detail) => Outcome::Deferred { host: key.clone(), detail },
+                SendError::Refused(detail) => Outcome::Failed(detail),
+            })?;
             if is_throttle(&raw) {
                 let now = self.clock.now_ms();
                 let until = self.limiter.record_throttle(&key, now, &self.cfg.rate);
@@ -295,6 +312,9 @@ impl Fetcher for HttpFetcher {
         for _hop in 0..=self.cfg.max_redirects {
             if !self.scheme_ok(&cur) {
                 return Outcome::Failed(format!("only https URLs are fetched ({})", cur.scheme()));
+            }
+            if let Some(why) = literal_refusal(&cur, self.cfg.allow_http) {
+                return Outcome::Failed(why);
             }
             let target = match cur.query() {
                 Some(q) => format!("{}?{q}", cur.path()),
