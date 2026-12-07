@@ -377,9 +377,11 @@ mod tests {
     #[test]
     fn an_id_settled_by_a_fetch_event_is_not_fetched_again_but_a_stop_event_leaves_it_pending() {
         let q = queue(vec![row("a", 0.9, "t", QueueState::Pending), row("b", 0.8, "t", QueueState::Pending), row("c", 0.7, "t", QueueState::Pending), row("d", 0.6, "t", QueueState::Pending)]);
-        let ev = [event("a", FetchKind::Fetched), event("b", FetchKind::Blocked), event("c", FetchKind::Failed), event("c", FetchKind::LoginRequired)];
+        let ev = [event("a", FetchKind::Fetched), event("b", FetchKind::Blocked), event("c", FetchKind::Failed), event("c", FetchKind::LoginRequired), event("d", FetchKind::Noise)];
         let ids: Vec<String> = pending(&q, &ev).into_iter().map(|r| r.id).collect();
-        assert_eq!(ids, ["b", "c", "d"], "the latest event of c is a stop, so c is pending again");
+        assert_eq!(ids, ["b", "c"], "the latest event of c is a stop, so c is pending again; noise settles d");
+        let failed_only = [event("a", FetchKind::Failed)];
+        assert!(!pending(&q, &failed_only).iter().any(|r| r.id == "a"), "failed settles");
     }
 
     #[test]

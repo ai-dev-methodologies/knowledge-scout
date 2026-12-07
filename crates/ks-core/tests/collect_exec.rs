@@ -58,6 +58,12 @@ fn fake_fetcher() -> i32 {
             1
         }
         "silent" => 0,
+        "wrongtype" => {
+            std::fs::create_dir_all(std::path::Path::new(out).parent().unwrap()).unwrap();
+            std::fs::write(out, "x").unwrap();
+            say(json!({"type": "item", "event": "fetched"}));
+            0
+        }
         "daemon" => {
             // a helper in its own process group (the group kill does not reach it) inherits stdout and keeps it open
             use std::os::unix::process::CommandExt;
@@ -141,10 +147,12 @@ fn the_exec_plugin_protocol_maps_to_events_and_stops() {
     assert!(it.detail.unwrap().contains("exit code 1; stderr: boom: the plugin crashed"));
     let (it, _) = run(row("e7", "silent"));
     assert!(it.detail.unwrap().contains("without a result line"));
+    let (it, _) = run(row("e7b", "wrongtype"));
+    assert!(it.detail.as_deref().unwrap_or("").contains("without a result line"), "a line whose type is not `result` is not a result: {it:?}");
 
     let ev: Vec<Value> = std::fs::read_to_string(d.fetch_events()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let kinds: Vec<&str> = ev.iter().map(|e| e["event"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["fetched", "noise", "login_required", "failed", "failed", "failed"], "the rate stop (e4) wrote no event");
+    assert_eq!(kinds[..7], ["fetched", "noise", "login_required", "failed", "failed", "failed", "failed"], "the rate stop (e4) wrote no event");
     assert_eq!((ev[0]["path"].as_str(), ev[0]["sha256"].as_str(), ev[0]["title"].as_str()), (Some("articles/mem/e1.md"), Some("feedface"), Some("From the plugin")));
 
     // the plugin may only report the file it was asked to write

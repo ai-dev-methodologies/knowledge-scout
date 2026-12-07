@@ -709,3 +709,50 @@ fn a_limiter_state_that_cannot_be_saved_means_no_request_is_sent() {
     assert!(s.log.lock().unwrap().is_empty(), "an unrecorded request would bypass the caps next run");
     assert!(rows(d.fetch_events()).is_empty());
 }
+
+#[test]
+fn every_redirect_hop_is_checked_against_the_robots_txt_of_its_own_host() {
+    let b = Server::start(|r| if r.path == "/robots.txt" { html("User-agent: *\nDisallow: /x\n") } else { html(&article("B")) });
+    let target = b.url("/x");
+    let a = Server::start(move |r| robots_404(r).unwrap_or_else(|| if r.path == "/go" { redirect(&target) } else { html(&article("A")) }));
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.rate.min_interval_secs = 0.0;
+    let rep = run(&d, &c, &clock, &[row("a1", a.url("/a")), row("g1", a.url("/go")), row("b1", b.url("/y"))]);
+    assert_eq!((rep.fetched, rep.skipped_robots), (2, 1), "{rep:#?}");
+    assert_eq!(rep.items[1].result, "skipped_robots", "the second hop is disallowed by B's rules, not A's: {rep:#?}");
+    assert_eq!(b.pages(), ["/y"], "B's /x was never requested");
+}
+
+#[test]
+fn a_robots_txt_redirect_to_a_url_that_is_not_fetched_defers_the_host() {
+    let s = Server::start(|r| if r.path == "/robots.txt" { redirect("ftp://files.example/robots.txt") } else { html(&article("T")) });
+    let (d, clock) = (tmp(), FakeClock::new());
+    let rep = run(&d, &cfg(), &clock, &[row("a", s.url("/a"))]);
+    assert_eq!(rep.deferred, 1, "{rep:#?}");
+    assert!(rep.items[0].detail.as_deref().unwrap().contains("redirects to a URL that is not fetched (ftp)"), "refused before any request: {rep:#?}");
+    assert!(s.pages().is_empty());
+}
+
+#[test]
+fn payment_and_proxy_walls_are_login_required() {
+    let s = Server::start(|r| robots_404(r).unwrap_or_else(|| status(r.path[1..].parse().unwrap())));
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.rate.min_interval_secs = 0.0;
+    let rep = run(&d, &c, &clock, &[row("p402", s.url("/402")), row("p407", s.url("/407")), row("p404", s.url("/404"))]);
+    let got: Vec<&str> = rep.items.iter().map(|i| i.result.as_str()).collect();
+    assert_eq!(got, ["login_required", "login_required", "failed"], "{rep:#?}");
+}
+
+#[test]
+fn an_id_or_topic_starting_with_a_dot_is_refused() {
+    let s = Server::start(|_| html(&article("T")));
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut up = row("ok1", s.url("/a"));
+    up.topic = "..".into();
+    let rep = run(&d, &cfg(), &clock, &[up, row("..", s.url("/b")), row(".hidden", s.url("/c"))]);
+    assert_eq!(rep.failed, 3, "{rep:#?}");
+    assert!(rep.items.iter().all(|i| i.detail.as_deref().unwrap().contains("unsafe id or topic")));
+    assert!(s.log.lock().unwrap().is_empty());
+}
