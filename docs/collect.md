@@ -1,0 +1,95 @@
+# ks collect
+
+`ks collect` fetches the articles `ks discover` queued. The directory `D` of discovery (`--dir D`) holds all state.
+
+```
+ks collect run --dir D [--max N] [--dry-run]   # fetch pending queue rows, highest priority first
+ks collect fetch <url> --dir D                 # one URL now, through the limiter and robots.txt
+ks collect status --dir D                      # pending, queue and event counts, per-host limiter state
+```
+
+Exit codes: 0 ok, 2 error, 3 the run stopped early and can be resumed (a backoff, a rate cap, a signed-out plugin; the JSON says why). A dry run prints which fetcher would take each row and changes nothing.
+
+Only one `ks collect` runs per directory (`D/collect.lock`). `fetch` for a URL that is not in the queue uses the topic `adhoc`; its event is recorded like any other (`ks discover` counts it as unknown).
+
+## What a run reads and writes
+
+| File | Who writes | Content |
+|---|---|---|
+| `D/queue.jsonl` | `ks discover` | read: rows with the latest state `pending`, minus ids whose latest fetch event is `fetched`, `failed` or `noise` (discover has not folded it in yet). Order: priority, oldest, id. |
+| `D/fetch-events.jsonl` | `ks collect` and plugins | `{id, url, event, path?, sha256?, title?, at}` with `event` = `fetched`, `failed`, `noise`, `login_required`, `blocked`. Absent optional fields are not written. `path` is relative to `D` when the file is under it. `blocked` and `login_required` leave the queue row pending. |
+| `D/<out>/<topic>/<id>.md` | the fetcher | the article (default `out: articles`) |
+| `D/collect-log.jsonl` | `ks collect` | `{at, id, url, fetcher, result, detail}`: the reason for each result. `result` adds `skipped_robots` (an `failed` event) and `rate_stop` (no event) to the event names. |
+| `D/collect-state.json` | `ks collect` | the limiter: per host the request times of the last 24 h, `next_at`, `blocked_until`, `throttles`. A damaged file is an error, never reset silently. |
+
+## Settings (`collect:` in `discovery.yaml`)
+
+Unknown keys are errors. Everything is optional; these are the defaults.
+
+```yaml
+collect:
+  out: articles                 # relative to D
+  user_agent: "knowledge-scout/<version> (+https://github.com/; ks collect)"
+  allow_http: false             # true only for a local test server
+  timeout_secs: 20
+  max_redirects: 5
+  max_bytes: 2097152            # larger bodies are refused
+  content_types: [text/html, application/xhtml+xml]
+  min_chars: 200                # less extracted text is `noise`
+  rate:
+    min_interval_secs: 5        # between two requests to one host
+    jitter_secs: 3              # random 0..3 s added to each interval
+    per_hour: 60                # requests per host, robots.txt included
+    per_day: 400
+    backoff_base_secs: 60       # after a 429/403/challenge: 60, 120, 240 ... s
+    backoff_max_secs: 3600
+    max_throttles: 3            # throttles in a row before the run stops
+    max_wait_secs: 120          # a longer wait stops the run instead of sleeping
+  rules:                        # first matching rule wins; no match = built-in http
+    - hosts: ["*.medium.com", "towardsdatascience.com"]   # `*.x.com` = x.com and its subdomains
+      fetcher: exec             # or http
+      exec: [python3, /path/to/medium_fetcher.py]       # interpreter first, never a script run through its shebang
+      cwd: .                    # relative to D
+      timeout_secs: 600
+```
+
+## The built-in http fetcher
+
+- HTTPS only (`allow_http` is for tests). No cookies, no login, no proxy, no JavaScript. A 401/402 or a redirect to a login page is `login_required`; ks never tries to get past a wall.
+- robots.txt of the host is read once per run (up to 5 redirects). Rules of the groups for `*` and for the product token of `user_agent` both apply; the longest matching rule wins, Allow wins a tie; `*` and `$` work. A 4xx means no rules; a 5xx means nothing is fetched from that host in this run. A disallowed URL is a recorded skip (`failed` event, `skipped_robots` in the log) and is never requested.
+- Every request passes the host's limiter (host and port). The wait is slept when it is at most `max_wait_secs`; otherwise the run stops with exit 3 and `stopped` names the reason and the time. 429, 403, a `cf-mitigated: challenge` header and short pages that look like a challenge (“Just a moment…”, captcha markers) back the host off exponentially. After `max_throttles` in a row the URL gets a `blocked` event and the run stops; `collect-state.json` remembers the backoff, and the next run resumes after it.
+- Redirects are followed by hand, up to `max_redirects`; each hop is limited and checked against robots.txt.
+- The content type must be in `content_types`; a body over `max_bytes` (by `Content-Length` or while reading) is refused. These are `failed` events with the reason in the log.
+- Extraction: `<article>` (the longest), else `<main>`, else the element with the most paragraph text (text density); navigation, footers, asides, forms and scripts are dropped. The result is Markdown (headings, paragraphs, lists, code blocks, quotes, links, emphasis). Pages with less than `min_chars` of text are `noise`.
+- The file starts with front matter: `url` (as queued), `canonical` (the page's canonical link, else the final URL), `title`, `author`, `published_at`, `fetched_at`, `sha256` (of the Markdown body) and `fetcher: "http"`. Values are JSON strings, which are valid YAML.
+
+## The exec plugin protocol
+
+For hosts the built-in fetcher must not or cannot serve (for example Medium, which needs a signed-in browser), an external program fetches one URL per invocation. It runs through the same runner as discovery's external providers: its own process group, killed with all its children at `timeout_secs`, at most 16 MiB of stdout, no environment variable naming Redis.
+
+stdin, one JSON line:
+
+```json
+{"version":1,"op":"fetch","id":"0123456789abcdef","url":"https://…","topic":"agent-memory","out_path":"/abs/D/articles/agent-memory/0123456789abcdef.md"}
+```
+
+The plugin writes the article to `out_path` (any path it reports in `path` also works, relative to `cwd`) and prints one JSON line on stdout; only the last non-empty line is read:
+
+```json
+{"type":"result","event":"fetched","path":"optional","sha256":"optional","title":"optional","detail":"optional"}
+```
+
+`event` is `fetched`, `failed`, `noise`, `login_required` or `blocked`. For `fetched` the file must exist (`sha256` is computed from the file when omitted).
+
+| Exit code | Meaning | What ks does |
+|---|---|---|
+| 0 | done; the result line says how | records the event and goes on (`blocked` stops the run) |
+| 3 | resumable stop (rate limit) | stops the run, writes no event; the article stays pending |
+| 4 | blocked or signed out | records `login_required` (if the result says so) or `blocked`, stops the run |
+| other, a timeout, no result line | failure | `failed` event with the reason (and the last stderr line) |
+
+The plugin owns its own rate limiting (research's Medium fetcher keeps `work/collector/rate_state.json`); ks only guarantees one plugin call at a time per directory. A script is never run through its shebang: `exec` starts with an interpreter, e.g. `[python3, medium_fetcher.py]`.
+
+## Not in this version
+
+A browser-rendered fetcher (JS pages through the ks browser daemon), per-rule rate settings, a persistent robots.txt cache across runs, non-UTF-8 charsets (bodies are read as UTF-8 with replacement), and an HTTP proxy.
