@@ -619,3 +619,20 @@ fn the_loopback_test_switch_is_off_by_default_and_https_to_loopback_is_refused_w
     assert_eq!(rep.failed, 1, "{rep:?}");
     assert!(rep.items[0].detail.as_deref().unwrap().contains("not a public address"), "not a connection error: {rep:?}");
 }
+
+#[test]
+fn a_bot_banned_by_its_own_group_stays_out_even_where_star_allows_and_encoded_paths_do_not_slip_past() {
+    let s = Server::start(|r| {
+        if r.path == "/robots.txt" {
+            html("User-agent: ks-test-collector\nDisallow: /pub/secret\nDisallow: /~private\nDisallow: /café\n\nUser-agent: *\nAllow: /pub\nDisallow: /\n")
+        } else {
+            html(&article("T"))
+        }
+    });
+    let (d, clock) = (tmp(), FakeClock::new());
+    let mut c = cfg();
+    c.rate.min_interval_secs = 0.0;
+    let rep = run(&d, &c, &clock, &[row("a", s.url("/pub/secret/1")), row("b", s.url("/%7Eprivate/x")), row("c", s.url("/caf%C3%A9/x")), row("d", s.url("/café/y")), row("e", s.url("/open"))]);
+    assert_eq!((rep.skipped_robots, rep.fetched), (4, 1), "{rep:#?}");
+    assert_eq!(s.pages(), ["/open"], "our group alone applies: `*`'s Disallow: / does not");
+}
