@@ -93,18 +93,21 @@ fn uniq(xs: impl IntoIterator<Item = String>) -> Vec<String> {
 /// Korean particles (josa) and the plural suffix 들, stripped from the end of a query word: longer endings first, so
 /// "으로" is tried before "로" and "에서" before "에".
 const JOSA: [&str; 16] = ["에서", "으로", "들", "로", "를", "을", "은", "는", "이", "가", "의", "에", "와", "과", "도", "만"];
+/// The endings of `JOSA` another particle can follow ("에서는", "으로도", "들이", "와는", "만을"); the others end a word, so a
+/// second strip only removes one of these ("재시도를" -> "재시도", not on to "재시").
+const INNER_JOSA: [&str; 8] = ["에서", "으로", "들", "로", "에", "와", "과", "만"];
 
-/// A query word without its Korean particles, at most two of them ("에이전트에서는" -> "에이전트"). An ending is only
-/// removed when two or more characters (UTF-16 units) stay, so a short word that merely ends in a particle's syllable
-/// ("평가", "정의") is kept whole, and not after a 하/되 verb stem, where 는/은 are verb endings ("유지하는" stays).
-/// A word the vocabulary knows is kept as it is.
+/// A query word without its Korean particles, at most two of them ("에이전트에서는" -> "에이전트"; the second one only from
+/// `INNER_JOSA`). An ending is only removed when two or more characters (UTF-16 units) stay, so a short word that merely
+/// ends in a particle's syllable ("평가", "정의") is kept whole, and not after a 하/되 verb stem, where 는/은 are verb
+/// endings ("유지하는" stays). A word the vocabulary knows is kept as it is, before and after each strip.
 fn strip_josa<'w>(word: &'w str, vocab: &Vocab) -> &'w str {
-    if vocab.resolve(word).is_some() {
-        return word;
-    }
     let mut w = word;
-    for _ in 0..2 {
-        match JOSA.iter().find_map(|j| w.strip_suffix(j).filter(|stem| js_len(stem) >= 2 && !stem.ends_with(['하', '되']))) {
+    for endings in [&JOSA[..], &INNER_JOSA[..]] {
+        if vocab.resolve(w).is_some() {
+            break;
+        }
+        match endings.iter().find_map(|j| w.strip_suffix(j).filter(|stem| js_len(stem) >= 2 && !stem.ends_with(['하', '되']))) {
             Some(stem) => w = stem,
             None => break,
         }

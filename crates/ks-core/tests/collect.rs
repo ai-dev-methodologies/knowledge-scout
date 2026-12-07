@@ -403,3 +403,36 @@ fn a_query_text_is_not_coordinated() {
     let res = collect(&beam_cards(), &beam_vocab(), &[plain("alpha beam gamma ray delta wing")], 40);
     assert_eq!(keys(&res[0]), ["k-y", "k-x", "k-f0", "k-f1", "k-f2", "k-f3", "k-f4"]);
 }
+
+// ---------- Korean particles: the vocabulary is checked after every strip, and a second particle only follows one
+// that another particle can follow ----------
+
+fn sample_vocab() -> Vocab {
+    Vocab::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sample-data/vocab/terms.json")).unwrap()
+}
+
+#[test]
+fn a_particle_stripped_word_the_vocabulary_knows_is_not_stripped_further() {
+    let v = sample_vocab();
+    // 재시도 and 리트라이 are aliases of retry: 재시도를 -> 재시도 (known, stop), not on to 재시 (도 stripped too)
+    assert_eq!(query_terms(&plain("재시도를 설계하는 법"), &v).canon, ["retry"]);
+    assert_eq!(query_terms(&plain("재시도의 한계"), &v).canon, ["retry"]);
+    assert_eq!(query_terms(&plain("리트라이가 많을 때"), &v).canon, ["retry"]);
+    assert_eq!(query_terms(&plain("재시도 설계"), &v).canon, ["retry"]);
+    assert_eq!(query_terms(&plain("재시도를 설계하는 법"), &v).text_terms[0], "재시도");
+}
+
+#[test]
+fn a_second_particle_is_stripped_only_after_one_another_particle_can_follow() {
+    let v = agent_vocab();
+    // 를/의/가 end a word: 재시도를 keeps 재시도 (not 재시, a prefix of 재시작), 게이트웨이가 keeps 게이트웨이, 정확도를 keeps 정확도
+    assert_eq!(query_terms(&plain("재시도를 게이트웨이가 정확도를"), &v).text_terms, ["재시도", "게이트웨이", "정확도"]);
+    // 에서/으로/로/에/와/과/들/만 can be followed by another particle, so both go
+    assert_eq!(query_terms(&plain("에이전트에서는 서버로는 모델과는 캐시들이 메모리만을"), &v).text_terms, ["에이전트", "서버", "모델", "캐시", "메모리"]);
+}
+
+#[test]
+fn a_multi_word_term_is_found_when_its_last_word_carries_a_particle() {
+    let v = Vocab::from_json(r#"{"version":1,"terms":[{"term":"api-게이트웨이","facet":"technique","aliases":[]}]}"#, "t").unwrap();
+    assert_eq!(query_terms(&plain("API 게이트웨이를 설계하는 법"), &v).canon, ["api-게이트웨이"]);
+}
