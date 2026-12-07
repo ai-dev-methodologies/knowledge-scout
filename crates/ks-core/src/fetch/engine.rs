@@ -77,7 +77,8 @@ pub struct Item {
     pub id: String,
     pub url: String,
     pub fetcher: String,
-    /// `fetched`, `failed`, `noise`, `login_required`, `blocked`, `skipped_robots`, `rate_stop`, or `planned` (dry run)
+    /// `fetched`, `failed`, `noise`, `login_required`, `blocked`, `skipped_robots`, `rate_stop`, `deferred` (the host
+    /// is unreachable now, or stopped earlier in this run: the row stays pending), or `planned` (dry run)
     pub result: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -92,9 +93,21 @@ pub struct RunReport {
     pub login_required: usize,
     pub skipped_robots: usize,
     pub blocked: usize,
-    /// Why the run ended before the queue did (resumable): a backoff, a cap, a signed-out plugin.
+    /// Rows left pending, without an event, because their host was unreachable or stopped earlier in the run.
+    pub deferred: usize,
+    /// Some rows were left for a later run (resumable): every stopped host and why, `; `-joined.
     pub stopped: Option<String>,
+    /// Each host (or `exec#<rule>` fetcher) this run stopped working on, and why. Other hosts went on.
+    pub hosts_stopped: BTreeMap<String, String>,
     pub items: Vec<Item>,
+}
+
+/// The run stops working on `key` (a host, or `exec#<rule>`); `kind` as in `HostStop`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    pub key: String,
+    pub kind: &'static str,
+    pub detail: String,
 }
 
 pub struct Collector {
@@ -140,12 +153,29 @@ impl Collector {
         &self.http
     }
 
+    /// What a stop of `url`'s row applies to: its host for the http fetcher, the plugin for exec.
+    pub fn stop_key(&self, url: &str) -> String {
+        match self.route(url) {
+            Route::Exec(i) => format!("exec#{i}"),
+            Route::Http => url::Url::parse(url).map(|u| super::http::host_key(&u)).unwrap_or_default(),
+        }
+    }
+
+    fn fetcher_name(&self, url: &str) -> &'static str {
+        if self.route(url) == Route::Http {
+            "http"
+        } else {
+            "exec"
+        }
+    }
+
     fn out_path(&self, row: &QueueRow) -> Option<PathBuf> {
         (safe_component(&row.id) && safe_component(&row.topic)).then(|| self.dir.resolve(&self.cfg.out).join(&row.topic).join(format!("{}.md", row.id)))
     }
 
-    /// Fetch one row and record the result (event and log). Returns the item and whether the run should stop.
-    pub fn collect_one(&mut self, row: &QueueRow) -> Result<(Item, bool)> {
+    /// Fetch one row and record the result (event and log). Returns the item and, when the run should stop working on
+    /// a host (or a plugin), which and why.
+    pub fn collect_one(&mut self, row: &QueueRow) -> Result<(Item, Option<Stop>)> {
         let route = self.route(&row.url);
         let name = if route == Route::Http { "http" } else { "exec" };
         let outcome = match self.out_path(row) {
@@ -161,20 +191,40 @@ impl Collector {
         self.record(row, name, outcome)
     }
 
-    fn record(&mut self, row: &QueueRow, fetcher: &str, outcome: Outcome) -> Result<(Item, bool)> {
+    fn record(&mut self, row: &QueueRow, fetcher: &str, outcome: Outcome) -> Result<(Item, Option<Stop>)> {
+        let own = self.stop_key(&row.url);
+        let stop = |kind: &'static str, key: &str, d: &str| Some(Stop { key: key.to_string(), kind, detail: d.to_string() });
         let at = format_ts(self.clock.now_ms() / 1000);
         let rel = |p: &Path| p.strip_prefix(self.dir.path()).unwrap_or(p).display().to_string();
         let ev = |event: FetchKind| FetchEvent { id: row.id.clone(), url: row.url.clone(), event, path: None, sha256: None, title: None, at: at.clone() };
         let (event, result, detail, stop) = match outcome {
-            Outcome::Fetched { path, sha256, title } => (Some(FetchEvent { path: Some(rel(&path)), sha256: Some(sha256), title, ..ev(FetchKind::Fetched) }), "fetched", None, false),
-            Outcome::Failed(d) => (Some(ev(FetchKind::Failed)), "failed", Some(d), false),
-            Outcome::Noise(d) => (Some(ev(FetchKind::Noise)), "noise", Some(d), false),
-            Outcome::LoginRequired { detail, stop } => (Some(ev(FetchKind::LoginRequired)), "login_required", Some(detail), stop),
+            Outcome::Fetched { path, sha256, title } => (Some(FetchEvent { path: Some(rel(&path)), sha256: Some(sha256), title, ..ev(FetchKind::Fetched) }), "fetched", None, None),
+            Outcome::Failed(d) => (Some(ev(FetchKind::Failed)), "failed", Some(d), None),
+            Outcome::Noise(d) => (Some(ev(FetchKind::Noise)), "noise", Some(d), None),
+            Outcome::LoginRequired { detail, stop: s } => {
+                let st = if s { stop("login_required", &own, &detail) } else { None };
+                (Some(ev(FetchKind::LoginRequired)), "login_required", Some(detail), st)
+            }
             // the queue has no "skipped" event: a robots refusal is `failed` there, and the log says why
-            Outcome::Skipped(d) => (Some(ev(FetchKind::Failed)), "skipped_robots", Some(d), false),
-            Outcome::Blocked(d) => (Some(ev(FetchKind::Blocked)), "blocked", Some(d), true),
-            Outcome::RateStop(d) => (None, "rate_stop", Some(d), true),
+            Outcome::Skipped(d) => (Some(ev(FetchKind::Failed)), "skipped_robots", Some(d), None),
+            Outcome::Blocked(d) => {
+                let st = stop("blocked", &own, &d);
+                (Some(ev(FetchKind::Blocked)), "blocked", Some(d), st)
+            }
+            Outcome::RateStop(d) => {
+                let st = stop("rate_stop", &own, &d);
+                (None, "rate_stop", Some(d), st)
+            }
+            Outcome::Deferred { host, detail } => {
+                let st = stop("deferred", &host, &detail);
+                (None, "deferred", Some(detail), st)
+            }
         };
+        if let Some(st) = &stop {
+            if !st.key.starts_with("exec#") {
+                self.http.note_stop(&st.key, st.kind, &st.detail);
+            }
+        }
         if let Some(e) = &event {
             append_jsonl(&self.dir.fetch_events(), std::slice::from_ref(e))?;
         }
@@ -188,8 +238,14 @@ impl Collector {
         for row in rows.iter().take(max.unwrap_or(usize::MAX)) {
             rep.considered += 1;
             if dry_run {
-                let f = if self.route(&row.url) == Route::Http { "http" } else { "exec" };
-                rep.items.push(Item { id: row.id.clone(), url: row.url.clone(), fetcher: f.into(), result: "planned".into(), detail: None });
+                rep.items.push(Item { id: row.id.clone(), url: row.url.clone(), fetcher: self.fetcher_name(&row.url).into(), result: "planned".into(), detail: None });
+                continue;
+            }
+            let key = self.stop_key(&row.url);
+            if let Some(why) = rep.hosts_stopped.get(&key) {
+                rep.deferred += 1;
+                let detail = Some(format!("{key} was stopped earlier in this run: {why}"));
+                rep.items.push(Item { id: row.id.clone(), url: row.url.clone(), fetcher: self.fetcher_name(&row.url).into(), result: "deferred".into(), detail });
                 continue;
             }
             let (item, stop) = self.collect_one(row)?;
@@ -200,15 +256,20 @@ impl Collector {
                 "login_required" => rep.login_required += 1,
                 "skipped_robots" => rep.skipped_robots += 1,
                 "blocked" => rep.blocked += 1,
+                "deferred" => rep.deferred += 1,
                 _ => {}
             }
-            if stop {
-                rep.stopped = item.detail.clone();
-            }
             rep.items.push(item);
-            if stop {
-                break;
+            if let Some(st) = stop {
+                let whole = st.kind == "blocked" || st.kind == "rate_stop" || st.kind == "login_required";
+                rep.hosts_stopped.insert(st.key, st.detail);
+                if whole {
+                    break;
+                }
             }
+        }
+        if !rep.hosts_stopped.is_empty() {
+            rep.stopped = Some(rep.hosts_stopped.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; "));
         }
         Ok(rep)
     }
@@ -248,7 +309,7 @@ pub fn status(dir: &Dir, now_ms: i64) -> Result<Value> {
         .map(|(h, s)| {
             let n = |window: i64| s.requests.iter().filter(|&&t| t > now_ms - window).count();
             let until = |t: i64| (t > now_ms).then(|| format_ts(t / 1000));
-            (h, json!({"requests_last_hour": n(3_600_000), "requests_last_day": n(86_400_000), "throttles_in_a_row": s.throttles, "blocked_until": until(s.blocked_until), "next_request_not_before": until(s.next_at)}))
+            (h, json!({"requests_last_hour": n(3_600_000), "requests_last_day": n(86_400_000), "throttles_in_a_row": s.throttles, "blocked_until": until(s.blocked_until), "next_request_not_before": until(s.next_at), "stop": s.stop}))
         })
         .collect();
     Ok(json!({"pending": pending(&queue, &events).len(), "queue": by_state, "events": by_event, "hosts": hosts, "warnings": w}))

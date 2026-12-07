@@ -90,7 +90,10 @@ fn the_exec_plugin_protocol_maps_to_events_and_stops() {
     std::env::set_var(FAKE, "1");
     let (d, c) = setup(3);
     let mut col = Collector::new(&d, &c, Rc::new(SystemClock)).unwrap();
-    let mut run = |r: QueueRow| col.collect_one(&r).unwrap();
+    let mut run = |r: QueueRow| {
+        let (it, stop) = col.collect_one(&r).unwrap();
+        (it, stop.is_some())
+    };
 
     let (it, stop) = run(row("e1", "ok"));
     assert_eq!((it.result.as_str(), it.fetcher.as_str(), stop), ("fetched", "exec", false), "{it:?}");
@@ -124,7 +127,7 @@ fn a_plugin_that_hangs_is_killed_at_the_timeout() {
     let t = std::time::Instant::now();
     let (it, stop) = col.collect_one(&row("h1", "sleep")).unwrap();
     assert!(t.elapsed().as_secs() < 10, "killed at the 1 s timeout, not after the plugin's 30 s");
-    assert_eq!((it.result.as_str(), stop), ("failed", false));
+    assert_eq!((it.result.as_str(), stop), ("failed", None));
     assert!(it.detail.unwrap().contains("timeout after 1 s"));
 }
 

@@ -7,7 +7,7 @@
 //! by hand (capped), so each hop is limited and checked against robots.txt too. Nothing here logs in or gets round a
 //! wall: a 401/402 or a redirect to a login page is `login_required`.
 use super::extract::{extract, front_matter, Meta};
-use super::limiter::{Limiter, Verdict};
+use super::limiter::{HostStop, Limiter, Verdict};
 use super::robots::{product_token, Robots};
 use super::{Clock, FetchRequest, Fetcher, Outcome};
 use crate::discovery::canonical::canonical_url;
@@ -31,7 +31,8 @@ pub struct HttpFetcher {
     limiter: Limiter,
     state_path: PathBuf,
     clock: Rc<dyn Clock>,
-    robots: HashMap<String, Robots>,
+    /// robots.txt per host for this run; `Err`: unreadable now (a temporary full disallow), with the reason.
+    robots: HashMap<String, std::result::Result<Robots, String>>,
     agent: ureq::Agent,
     token: String,
 }
@@ -77,6 +78,13 @@ impl HttpFetcher {
 
     pub fn limiter(&self) -> &Limiter {
         &self.limiter
+    }
+
+    /// Remember in the state file why this run stopped working on `host`.
+    pub fn note_stop(&mut self, host: &str, kind: &str, detail: &str) {
+        let at = self.clock.now_ms();
+        self.limiter.record_stop(host, HostStop { at, kind: kind.into(), detail: detail.into() });
+        self.save();
     }
 
     fn save(&self) {
@@ -146,7 +154,8 @@ impl HttpFetcher {
         let key = host_key(url);
         loop {
             self.acquire(&key)?;
-            let raw = self.send(url, is_robots).map_err(Outcome::Failed)?;
+            // a transport failure (DNS, refused, reset, timeout, a body cut short) says nothing about the page
+            let raw = self.send(url, is_robots).map_err(|detail| Outcome::Deferred { host: key.clone(), detail })?;
             if is_throttle(&raw) {
                 let now = self.clock.now_ms();
                 let until = self.limiter.record_throttle(&key, now, &self.cfg.rate);
@@ -167,31 +176,51 @@ impl HttpFetcher {
         }
     }
 
-    /// robots.txt of `url`'s host (read once), with up to 5 redirects.
+    /// robots.txt of `url`'s host (read once per run), with up to 5 redirects (RFC 9309 §2.3.1.2).
+    ///
+    /// - 2xx: its rules. 4xx: "unavailable", everything is allowed (§2.3.1.3).
+    /// - 5xx, a network error, a redirect loop or a redirect to a URL we may not fetch: "unreachable", a *temporary*
+    ///   full disallow (§2.3.1.4): `Deferred`, so the host's rows stay pending for a later run. Remembered for the run.
     fn robots_for(&mut self, url: &Url) -> std::result::Result<&Robots, Outcome> {
         let key = host_key(url);
         if !self.robots.contains_key(&key) {
-            let mut at = url.join("/robots.txt").map_err(|e| Outcome::Failed(e.to_string()))?;
-            let mut hops = 0;
-            let robots = loop {
-                let raw = self.request(&at, true)?;
-                match raw.status {
-                    200..=299 => break Robots::parse(&String::from_utf8_lossy(&raw.body), &self.token),
-                    300..=399 if hops < 5 && raw.location.is_some() => {
-                        hops += 1;
-                        at = at.join(raw.location.as_deref().unwrap_or("")).map_err(|e| Outcome::Failed(format!("robots.txt redirect: {e}")))?;
-                        if !self.scheme_ok(&at) {
-                            break Robots::deny_all();
-                        }
-                    }
-                    400..=499 => break Robots::allow_all(),
-                    // a server error or a redirect loop: unknown rules, so no fetching from this host in this run
-                    _ => break Robots::deny_all(),
-                }
+            let got = match self.read_robots(url) {
+                Ok(r) => Ok(r),
+                Err(Outcome::Deferred { detail, .. }) => Err(detail),
+                Err(other) => return Err(other),
             };
-            self.robots.insert(key.clone(), robots);
+            self.robots.insert(key.clone(), got);
         }
-        Ok(&self.robots[&key])
+        match &self.robots[&key] {
+            Ok(r) => Ok(r),
+            Err(detail) => Err(Outcome::Deferred { host: key, detail: detail.clone() }),
+        }
+    }
+
+    fn read_robots(&mut self, url: &Url) -> std::result::Result<Robots, Outcome> {
+        let key = host_key(url);
+        let unreachable = |detail: String| Outcome::Deferred { host: key.clone(), detail: format!("robots.txt unreachable, a temporary full disallow: {detail}") };
+        let mut at = url.join("/robots.txt").map_err(|e| unreachable(e.to_string()))?;
+        for _ in 0..=5 {
+            let raw = match self.request(&at, true) {
+                Ok(r) => r,
+                Err(Outcome::Deferred { detail, .. }) => return Err(unreachable(detail)),
+                Err(o) => return Err(o),
+            };
+            match raw.status {
+                200..=299 => return Ok(Robots::parse(&String::from_utf8_lossy(&raw.body), &self.token)),
+                300..=399 => {
+                    let next = raw.location.as_deref().and_then(|l| at.join(l).ok()).ok_or_else(|| unreachable(format!("http {} without a usable Location", raw.status)))?;
+                    if !self.scheme_ok(&next) {
+                        return Err(unreachable(format!("redirects to a URL that is not fetched ({})", next.scheme())));
+                    }
+                    at = next;
+                }
+                400..=499 => return Ok(Robots::allow_all()),
+                s => return Err(unreachable(format!("http {s}"))),
+            }
+        }
+        Err(unreachable("more than 5 redirects".into()))
     }
 
     fn scheme_ok(&self, u: &Url) -> bool {

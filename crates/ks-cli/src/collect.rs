@@ -1,5 +1,5 @@
 //! `ks collect`: fetch the articles `ks discover` queued (design §12). Output is JSON. Exit codes: 0 ok, 2 error,
-//! 3 the run stopped early and can be resumed (a backoff, a rate cap, a signed-out plugin; see `stopped`).
+//! 3 some rows were left for a later run (a host deferred, backed off or capped, a signed-out plugin; see `stopped`).
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use ks_core::discovery::clock::format_ts;
@@ -81,5 +81,5 @@ fn collect_fetch(d: &DirArg, url: &str) -> Result<ExitCode> {
     let mut col = Collector::new(&dir, &cfg.collect, clock)?;
     let (item, stop) = col.collect_one(&row).with_context(|| format!("{url}: recording the result"))?;
     print_json(&item);
-    Ok(if stop { ExitCode::from(3) } else { ExitCode::SUCCESS })
+    Ok(if stop.is_some() { ExitCode::from(3) } else { ExitCode::SUCCESS })
 }

@@ -216,13 +216,61 @@ fn robots_group_of_our_own_user_agent_applies_too() {
     assert!(s.pages().is_empty());
 }
 
+fn host_of(s: &Server) -> String {
+    s.base.trim_start_matches("http://").to_string()
+}
+fn state(d: &Dir) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(d.collect_state()).unwrap()).unwrap()
+}
+
 #[test]
-fn a_server_error_on_robots_txt_means_no_fetching_from_that_host() {
-    let s = Server::start(|r| if r.path == "/robots.txt" { status(500) } else { html(&article("T")) });
+fn a_robots_5xx_defers_that_host_for_the_run_without_an_event_and_other_hosts_go_on() {
+    let bad = Server::start(|r| if r.path == "/robots.txt" { status(503) } else { html(&article("T")) });
+    let good = Server::start(|r| robots_404(r).unwrap_or_else(|| html(&article("T"))));
     let (d, clock) = (tmp(), FakeClock::new());
-    let rep = run(&d, &cfg(), &clock, &[row("p1", s.url("/a"))]);
-    assert_eq!(rep.skipped_robots, 1);
-    assert!(s.pages().is_empty());
+    let rep = run(&d, &cfg(), &clock, &[row("a1", bad.url("/a")), row("a2", bad.url("/b")), row("b1", good.url("/c"))]);
+    assert_eq!((rep.fetched, rep.failed, rep.skipped_robots, rep.deferred), (1, 0, 0, 2), "{rep:?}");
+    assert!(bad.pages().is_empty(), "a temporary full disallow: no page of that host is requested");
+    assert_eq!(bad.log.lock().unwrap().len(), 1, "robots.txt is asked once per run, not once per row");
+    let ev = rows(d.fetch_events());
+    assert_eq!(ev.len(), 1, "no terminal event for the deferred rows: {ev:?}");
+    assert_eq!(ev[0]["id"], "b1");
+    assert!(rep.hosts_stopped[&host_of(&bad)].contains("503"), "{rep:?}");
+    assert!(rep.stopped.as_deref().unwrap().contains(&host_of(&bad)));
+    let st = state(&d);
+    assert_eq!(st["hosts"][host_of(&bad)]["stop"]["kind"], "deferred", "the resumable state says why: {st}");
+}
+
+#[test]
+fn a_network_error_is_a_deferral_of_the_host_not_a_failed_event() {
+    let closed = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let good = Server::start(|r| robots_404(r).unwrap_or_else(|| html(&article("T"))));
+    let (d, clock) = (tmp(), FakeClock::new());
+    let dead = format!("http://127.0.0.1:{closed}");
+    let rep = run(&d, &cfg(), &clock, &[row("x1", format!("{dead}/a")), row("x2", format!("{dead}/b")), row("g1", good.url("/c"))]);
+    assert_eq!((rep.fetched, rep.failed, rep.deferred), (1, 0, 2), "{rep:?}");
+    let ev = rows(d.fetch_events());
+    assert_eq!((ev.len(), ev[0]["id"].as_str()), (1, Some("g1")), "{ev:?}");
+    assert!(rep.hosts_stopped[&format!("127.0.0.1:{closed}")].contains("request failed"), "{rep:?}");
+}
+
+#[test]
+fn a_page_that_answers_with_a_connection_drop_after_robots_is_deferred_too() {
+    let s = Server::start(|r| {
+        robots_404(r).unwrap_or_else(|| Resp {
+            status: 200,
+            headers: vec![("Content-Type", "text/html".into()), ("Content-Length", "100000".into())],
+            body: b"<html>short".to_vec(),
+            close_delimited: true,
+        })
+    });
+    let (d, clock) = (tmp(), FakeClock::new());
+    let rep = run(&d, &cfg(), &clock, &[row("t1", s.url("/a"))]);
+    assert_eq!((rep.failed, rep.deferred), (0, 1), "a body cut short is transient: {rep:?}");
+    assert!(rows(d.fetch_events()).is_empty());
 }
 
 #[test]

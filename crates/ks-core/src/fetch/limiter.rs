@@ -23,6 +23,19 @@ pub struct HostState {
     /// Throttles in a row.
     #[serde(default)]
     pub throttles: u32,
+    /// Why the last run stopped working on this host (cleared by the next normal answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<HostStop>,
+}
+
+/// A per-host stop: the run left this host's rows pending and went on with other hosts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostStop {
+    pub at: Ms,
+    /// `deferred` (robots.txt or the network failed), `blocked` (throttled again and again), `rate_stop` (a cap or a
+    /// backoff longer than the run may wait)
+    pub kind: String,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -115,7 +128,13 @@ impl Limiter {
     pub fn record_ok(&mut self, host: &str) {
         if let Some(h) = self.hosts.get_mut(host) {
             h.throttles = 0;
+            h.stop = None;
         }
+    }
+
+    /// Remember why a run stopped working on `host`.
+    pub fn record_stop(&mut self, host: &str, stop: HostStop) {
+        self.hosts.entry(host.to_string()).or_default().stop = Some(stop);
     }
 
     /// A missing file is an empty state; a damaged one is an error (resetting it would forget a backoff).

@@ -48,6 +48,13 @@ pub enum Outcome {
     Blocked(String),
     /// A limit says wait longer than the run may: stop without an event, the article stays pending.
     RateStop(String),
+    /// The host cannot be worked on now: robots.txt answered 5xx or could not be read, or the request failed in
+    /// transit (DNS, refused, reset, timeout). No event: the article stays pending, and the engine leaves the rest of
+    /// `host`'s rows for a later run (RFC 9309 §2.3.1.4: an unreachable robots.txt is a temporary full disallow).
+    Deferred {
+        host: String,
+        detail: String,
+    },
 }
 
 /// Time as the limiter sees it; tests use a fake one.

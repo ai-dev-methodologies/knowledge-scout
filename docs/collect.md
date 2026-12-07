@@ -19,8 +19,8 @@ Only one `ks collect` runs per directory (`D/collect.lock`). `fetch` for a URL t
 | `D/queue.jsonl` | `ks discover` | read: rows with the latest state `pending`, minus ids whose latest fetch event is `fetched`, `failed` or `noise` (discover has not folded it in yet). Order: priority, oldest, id. |
 | `D/fetch-events.jsonl` | `ks collect` and plugins | `{id, url, event, path?, sha256?, title?, at}` with `event` = `fetched`, `failed`, `noise`, `login_required`, `blocked`. Absent optional fields are not written. `path` is relative to `D` when the file is under it. `blocked` and `login_required` leave the queue row pending. |
 | `D/<out>/<topic>/<id>.md` | the fetcher | the article (default `out: articles`) |
-| `D/collect-log.jsonl` | `ks collect` | `{at, id, url, fetcher, result, detail}`: the reason for each result. `result` adds `skipped_robots` (an `failed` event) and `rate_stop` (no event) to the event names. |
-| `D/collect-state.json` | `ks collect` | the limiter: per host the request times of the last 24 h, `next_at`, `blocked_until`, `throttles`. A damaged file is an error, never reset silently. |
+| `D/collect-log.jsonl` | `ks collect` | `{at, id, url, fetcher, result, detail}`: the reason for each result. `result` adds `skipped_robots` (a `failed` event), `rate_stop` and `deferred` (no event; the row stays pending) to the event names. |
+| `D/collect-state.json` | `ks collect` | the limiter: per host the request times of the last 24 h, `next_at`, `blocked_until`, `throttles`, and `stop` (`{at, kind, detail}`: why the last run stopped working on the host; cleared by the next normal answer). A damaged file is an error, never reset silently. |
 
 ## Settings (`collect:` in `discovery.yaml`)
 
@@ -56,10 +56,10 @@ collect:
 ## The built-in http fetcher
 
 - HTTPS only (`allow_http` is for tests). No cookies, no login, no proxy, no JavaScript. A 401/402 or a redirect to a login page is `login_required`; ks never tries to get past a wall.
-- robots.txt of the host is read once per run (up to 5 redirects). Rules of the groups for `*` and for the product token of `user_agent` both apply; the longest matching rule wins, Allow wins a tie; `*` and `$` work. A 4xx means no rules; a 5xx means nothing is fetched from that host in this run. A disallowed URL is a recorded skip (`failed` event, `skipped_robots` in the log) and is never requested.
+- robots.txt of the host is read once per run (up to 5 redirects). Rules of the groups for `*` and for the product token of `user_agent` both apply; the longest matching rule wins, Allow wins a tie; `*` and `$` work. A 4xx means no rules (RFC 9309 “unavailable”). A 5xx, a network error, more than 5 redirects or a redirect to a URL that is not fetched means “unreachable”: a *temporary* full disallow. The host's rows are `deferred` (no event, they stay pending) for this run, the other hosts go on, and the next run asks again. A disallowed URL is a recorded skip (`failed` event, `skipped_robots` in the log) and is never requested.
 - Every request passes the host's limiter (host and port). The wait is slept when it is at most `max_wait_secs`; otherwise the run stops with exit 3 and `stopped` names the reason and the time. 429, 403, a `cf-mitigated: challenge` header and short pages that look like a challenge (“Just a moment…”, captcha markers) back the host off exponentially. After `max_throttles` in a row the URL gets a `blocked` event and the run stops; `collect-state.json` remembers the backoff, and the next run resumes after it.
 - Redirects are followed by hand, up to `max_redirects`; each hop is limited and checked against robots.txt.
-- The content type must be in `content_types`; a body over `max_bytes` (by `Content-Length` or while reading) is refused. These are `failed` events with the reason in the log.
+- The content type must be in `content_types`; a body over `max_bytes` (by `Content-Length` or while reading) is refused. These are `failed` events with the reason in the log. A transport failure (DNS, refused, reset, timeout, a body cut short) is not: it defers the host like an unreachable robots.txt.
 - Extraction: `<article>` (the longest), else `<main>`, else the element with the most paragraph text (text density); navigation, footers, asides, forms and scripts are dropped. The result is Markdown (headings, paragraphs, lists, code blocks, quotes, links, emphasis). Pages with less than `min_chars` of text are `noise`.
 - The file starts with front matter: `url` (as queued), `canonical` (the page's canonical link, else the final URL), `title`, `author`, `published_at`, `fetched_at`, `sha256` (of the Markdown body) and `fetcher: "http"`. Values are JSON strings, which are valid YAML.
 
