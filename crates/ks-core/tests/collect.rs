@@ -493,3 +493,75 @@ fn a_query_word_that_is_only_particles_is_not_a_term() {
     assert_eq!(query_terms(&plain("에서는 으로는 메모리에서는"), &agent_vocab()).text_terms, ["메모리"]);
     assert!(query_terms(&plain("에서는"), &agent_vocab()).text_terms.is_empty());
 }
+
+// ---------- the score's constants, pinned by orders that flip when one changes ----------
+
+#[test]
+fn a_title_occurrence_counts_one_and_a_half_times() {
+    // tf saturates as tf * 2.2 / (tf + 1.2); the three cards share one word (same idf), so the order is by that alone.
+    // s: twice in the summary, tf 2 -> 1.375 | a: once, in the title, tf 1 + 0.5 = 1.5 -> 1.222 | 0: once in the limits -> 1.0
+    // A title weight of 1 ties a with s (tf 2; key a < b puts a first); 0 ties a with 0 (key 0 < a): both orders change.
+    let mut s = base("b");
+    s.summary = vec!["zzword zzword 요약입니다.".into()];
+    let mut u = base("0");
+    u.limits = "zzword 한계입니다.".into();
+    let cs = vec![title(base("a"), "zzword notes"), s, u];
+    assert_eq!(keys(&collect(&cs, &vocab(), &[plain("zzword")], 40)[0]), ["k-b", "k-a", "k-0"]);
+}
+
+#[test]
+fn saturation_k1_and_the_idf_shape_are_pinned() {
+    // n = 200. idf = ln(1 + (n - df + 0.5) / (df + 0.5)): qqprime (df 5) 3.599, qqrare (df 10) 2.952, qqcommon (df 40) 1.602.
+    // g: qqprime once 3.599 | c: qqcommon ten times 1.602 * 10 * 2.2 / 11.2 = 3.147 | r: qqrare once 2.952.
+    // k1 2.0 lifts c to 4.005 (above g), k1 0.6 drops it to 2.418 (below r); idf without the 1 + (ln((n - df + 0.5) /
+    // (df + 0.5))) gives g 3.571, c 2.705, r 2.898 (c below r).
+    let mut cs = vec![];
+    let mut g = base("g");
+    g.summary = vec!["qqprime 요약입니다.".into()];
+    let mut c = base("c");
+    c.summary = vec![["qqcommon"; 10].join(" ")];
+    let mut r = base("r");
+    r.summary = vec!["qqrare 요약입니다.".into()];
+    cs.extend([g, c, r]);
+    for (word, extra) in [("qqprime", 4), ("qqcommon", 39), ("qqrare", 9)] {
+        cs.extend((0..extra).map(|i| {
+            let mut f = base(&format!("x-{word}-{i}"));
+            f.limits = format!("{word} 한계입니다.");
+            f
+        }));
+    }
+    cs.extend((0..145).map(|i| base(&format!("y{i}"))));
+    assert_eq!(cs.len(), 200);
+    let res = collect(&cs, &vocab(), &[plain("qqprime qqcommon qqrare")], 200);
+    let pos = |k: &str| keys(&res[0]).iter().position(|x| *x == k).unwrap();
+    assert!(pos("k-g") < pos("k-c") && pos("k-c") < pos("k-r"), "{:?}", &keys(&res[0])[..6]);
+}
+
+#[test]
+fn the_vocabulary_is_checked_after_the_first_particle_too() {
+    // 워크플로 ends in 로, a particle another can follow: 워크플로를 -> 워크플로 (known: stop), not on to 워크플
+    let v = Vocab::from_json(r#"{"version":1,"terms":[{"term":"workflow","facet":"technique","aliases":["워크플로"]}]}"#, "t").unwrap();
+    let t = query_terms(&plain("워크플로를 설계하는 법"), &v);
+    assert_eq!((t.canon, t.text_terms[0].as_str()), (vec!["workflow".to_string()], "워크플로"));
+}
+
+#[test]
+fn longer_particle_endings_are_tried_first_and_two_at_most_are_stripped() {
+    // 으로 before 로 (방법으로 -> 방법, not 방법으); 캐시들에서는 loses 는 and 에서, and keeps 들 (two at most)
+    assert_eq!(query_terms(&plain("방법으로 캐시들에서는"), &agent_vocab()).text_terms, ["방법", "캐시들"]);
+}
+
+#[test]
+fn vocabulary_phrases_of_four_and_five_words_resolve() {
+    let v = Vocab::from_json(
+        r#"{"version":1,"terms":[
+      {"term":"model-context-protocol","facet":"technique","aliases":[]},
+      {"term":"model-context-protocol-server","facet":"technique","aliases":[]},
+      {"term":"large-language-model","facet":"technique","aliases":[]},
+      {"term":"large-language-model-evaluation-harness","facet":"technique","aliases":[]}]}"#,
+        "t",
+    )
+    .unwrap();
+    let t = query_terms(&plain("a model context protocol server and large language model evaluation harness"), &v);
+    assert_eq!(t.canon, ["model-context-protocol-server", "large-language-model-evaluation-harness"]);
+}
