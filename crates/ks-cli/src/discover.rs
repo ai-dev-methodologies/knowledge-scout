@@ -6,6 +6,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use ks_browser::client::Client;
 use ks_browser::paths::{validate_profile_name, Paths};
 use ks_browser::Mode;
+use ks_core::discovery::apisearch::{self, ApiCtx, ApiSearchProvider};
 use ks_core::discovery::canonical::{candidate_id, canonical_url};
 use ks_core::discovery::clock::{day, parse_ts, system_now, Ts, DAY};
 use ks_core::discovery::config::{NoveltyBackend, ProviderConfig, DISCOVERY_TEMPLATE, TOPICS_TEMPLATE};
@@ -112,6 +113,8 @@ pub enum DiscoverCmd {
     },
     /// Yield per 100 pages, review share, auto-accept precision and pages per poll
     Stats(DirArg),
+    /// Each provider's state: for API search providers whether the key is present (never its value), queries used today and the last status
+    Providers(DirArg),
 }
 
 fn print_json(v: &Value) {
@@ -147,6 +150,7 @@ pub fn run(cmd: DiscoverCmd) -> Result<ExitCode> {
         DiscoverCmd::Review { d, format } => review(&d, format),
         DiscoverCmd::Decide { d, digest, reply, id, accept, reject, reason } => decide(&d, digest, reply, id, accept, reject, reason),
         DiscoverCmd::Queue { d, state, limit } => queue(&d, state, limit),
+        DiscoverCmd::Providers(d) => show_providers(&d),
         DiscoverCmd::Stats(d) => {
             print_json(&stats(&load_recovered(&d.dir(), d.now()?, None)?));
             Ok(ExitCode::SUCCESS)
@@ -196,11 +200,38 @@ fn providers(dir: &Dir, st: &State, now: Ts) -> Result<ProviderSet> {
                 timeout: std::time::Duration::from_secs(p.timeout_secs),
             }),
             (None, Some("google")) => Box::new(GoogleProvider::new(p, seen_ids(st), now)?),
+            (None, Some("brave")) => {
+                let ctx = ApiCtx { state_path: dir.api_search_state(), allow_http: st.config.collect.allow_http, max_bytes: st.config.collect.max_bytes, seen: seen_ids(st), now };
+                Box::new(ApiSearchProvider::new(name, apisearch::brave(), p.api.clone().unwrap_or_default(), ctx).map_err(anyhow::Error::msg)?)
+            }
             _ => bail!("providers.{name}: set exactly one of exec and builtin"),
         };
         set.add(name, &kinds, provider);
     }
     Ok(set)
+}
+
+/// `ks discover providers`: one row per provider. For an API search provider: key present yes/no (the file is checked, never
+/// shown), queries used today and in the last hour against the caps, the last status. Nothing here holds a secret.
+fn show_providers(d: &DirArg) -> Result<ExitCode> {
+    let dir = d.dir();
+    let now = d.now()?;
+    let cfg = ks_core::discovery::config::DiscoveryConfig::load(&dir.config())?;
+    let rows: Vec<Value> = cfg
+        .providers
+        .iter()
+        .map(|(name, p)| match (p.builtin.as_deref(), &p.exec) {
+            (Some("brave"), _) => {
+                let mut v = serde_json::to_value(apisearch::status(name, &p.api.clone().unwrap_or_default(), &dir.api_search_state(), now)).expect("status serializes");
+                v["type"] = json!("api-search:brave");
+                v
+            }
+            (Some(b), _) => json!({"provider": name, "type": format!("builtin:{b}"), "kinds": p.kinds}),
+            (None, _) => json!({"provider": name, "type": "exec", "kinds": p.kinds}),
+        })
+        .collect();
+    print_json(&json!({"providers": rows}));
+    Ok(ExitCode::SUCCESS)
 }
 
 fn seen_ids(st: &State) -> HashSet<String> {

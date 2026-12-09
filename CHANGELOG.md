@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+- `ks discover`: an API search provider family with a first adapter, `brave` (channel kind `brave.search`, `builtin: brave` in `discovery.yaml`). It calls the Brave Search Web Search API with your key, so discovery runs unattended with no browser and no CAPTCHA. The `api:` block sets `key_file` (default `~/.ks/keys/brave-search.key`, mode 0600 or it is refused, never logged), `per_day` and `per_hour` caps that persist across runs in `api-search-state.json`, `freshness`, `count` and `timeout_secs`. Results become candidates with title, snippet, `published_at` and publication when the API gives them (author is never invented). A missing or refused key skips the poll with a note instead of failing; 429 and quota answers are `rate_limited` with a retry-later pause; 401 and 403 are `blocked` ("check the key"). Requests go over HTTPS to the API host only, never follow redirects, and no message carries the key. A provider can now report `unavailable()`, which skips its channels without penalising them.
+- `ks discover providers --dir D`: each provider's state (key present yes/no, queries used today and this hour against the caps, last status, pause), without any secret. See [docs/discover-api-search.md](docs/discover-api-search.md).
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

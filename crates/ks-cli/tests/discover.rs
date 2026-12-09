@@ -557,3 +557,182 @@ fn novelty_counts_only_the_cards_ks_search_serves() {
     let vdb = cands.iter().find(|c| c["title"] == "A vector database primer").unwrap();
     assert!(vdb["score"]["N"].as_f64().unwrap() >= 0.5, "an excluded card lowered novelty: {vdb}");
 }
+
+// ---- API search provider (brave.search) against a fake API on 127.0.0.1 ----
+
+const API_KEY: &str = "BSA-cli-secret-key-777";
+
+/// A fake Brave API: `/res/v1/web/search` answers with `status` and `body` for every request; returns the base URL and
+/// the number of requests it saw.
+fn fake_api(status: u16, body: String) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let h2 = hits.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let mut buf = vec![];
+            let mut b = [0u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match c.read(&mut b) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&b[..n]),
+                }
+            }
+            h2.fetch_add(1, Ordering::SeqCst);
+            let _ = write!(c, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    (base, hits)
+}
+
+fn api_results() -> String {
+    json!({"web": {"results": [
+        {"title": "Agent memory in practice", "url": "https://blog.example.com/agent-memory-1", "description": "Long-term memory for agents.", "page_age": "2026-12-01T08:00:00", "profile": {"name": "Example Blog"}},
+        {"title": "A vector database primer", "url": "https://blog.example.com/vector-db", "description": "Vector database basics."},
+        {"title": "Baking bread at home", "url": "https://blog.example.com/bread", "description": "Flour and water."}
+    ]}})
+    .to_string()
+}
+
+/// A D with one `brave.search` channel whose API is `base`; the key file is written with `key_mode` (None: no file).
+fn api_setup(t: &Tmp, base: &str, key_mode: Option<u32>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let d = t.join("disc");
+    fs::create_dir_all(&d).unwrap();
+    let key = t.join("brave.key");
+    if let Some(m) = key_mode {
+        fs::write(&key, format!("{API_KEY}\n")).unwrap();
+        fs::set_permissions(&key, fs::Permissions::from_mode(m)).unwrap();
+    }
+    fs::write(
+        d.join("discovery.yaml"),
+        format!(
+            "collect:\n  allow_http: true\nproviders:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    api:\n      key_file: {}\n      endpoint: {base}/res/v1/web/search\n      per_day: 5\n      per_hour: 5\n",
+            key.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        d.join("topics.yaml"),
+        "topics:\n  - id: mem\n    title: Agent memory\n    keywords:\n      core: [agent memory, long-term memory]\n      adjacent: [vector database]\n    channels:\n      - {kind: brave.search, arg: \"agent memory\"}\n",
+    )
+    .unwrap();
+    d
+}
+
+fn no_key_anywhere(d: &Path, outputs: &[&Output]) {
+    for o in outputs {
+        assert!(!out(o).contains(API_KEY) && !err(o).contains(API_KEY), "the key is in a command's output");
+    }
+    for e in fs::read_dir(d).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_file() {
+            assert!(!fs::read_to_string(&p).unwrap_or_default().contains(API_KEY), "{} holds the key", p.display());
+        }
+    }
+}
+
+#[test]
+fn a_brave_search_channel_is_polled_through_ks_discover_poll_and_providers_shows_the_state() {
+    let t = Tmp::new();
+    let (base, hits) = fake_api(200, api_results());
+    let d = api_setup(&t, &base, Some(0o600));
+    let o = ks(&d, &["poll"], NOW);
+    assert!(o.status.success(), "{}\n{}", out(&o), err(&o));
+    let v = json_out(&o);
+    assert_eq!(v["polled"][0]["provider"], "brave", "{v}");
+    assert_eq!((v["polled"][0]["items"].as_u64(), v["polled"][0]["status"].as_str()), (Some(3), Some("ok")));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let cands = rows(&d.join("candidates.jsonl"));
+    assert_eq!(cands.len(), 3);
+    let first = cands.iter().find(|c| c["url"] == "https://blog.example.com/agent-memory-1").unwrap();
+    assert_eq!((first["publication"].as_str(), first["published_at"].as_str(), first["author"].as_str()), (Some("Example Blog"), Some("2026-12-01T08:00:00Z"), None), "{first}");
+    assert!(rows(&d.join("channels.jsonl")).iter().all(|c| c["marker"].is_null()), "no position marker");
+
+    // the second poll lists the same URLs: all are duplicates
+    let o2 = ks(&d, &["poll"], "2026-12-02T18:00:00Z");
+    assert!(o2.status.success(), "{}", err(&o2));
+    assert_eq!(rows(&d.join("candidates.jsonl")).len(), 3);
+
+    let p = ks(&d, &["providers"], "2026-12-02T18:00:00Z");
+    assert!(p.status.success(), "{}", err(&p));
+    let pv = json_out(&p);
+    let row = &pv["providers"][0];
+    assert_eq!((row["provider"].as_str(), row["key_present"].as_bool(), row["used_today"].as_u64(), row["per_day"].as_u64()), (Some("brave"), Some(true), Some(2), Some(5)), "{pv}");
+    assert!(row["last_status"].as_str().unwrap().starts_with("ok"));
+    no_key_anywhere(&d, &[&o, &o2, &p]);
+}
+
+#[test]
+fn without_a_key_the_poll_is_skipped_with_a_note_and_nothing_is_sent() {
+    let t = Tmp::new();
+    let (base, hits) = fake_api(200, api_results());
+    let d = api_setup(&t, &base, None);
+    let o = ks(&d, &["poll"], NOW);
+    assert!(o.status.success(), "a missing key is not an error: {}", err(&o));
+    let v = json_out(&o);
+    assert!(v["polled"].as_array().unwrap().is_empty() && v["stopped"].as_array().unwrap().is_empty(), "{v}");
+    let note = v["not_polled"].to_string();
+    assert!(note.contains("skipped") && note.contains("no key"), "{note}");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(rows(&d.join("polls.jsonl")).is_empty(), "a skip is no poll: the channel is not penalised");
+    let pv = json_out(&ks(&d, &["providers"], NOW));
+    assert_eq!((pv["providers"][0]["key_present"].as_bool(), pv["providers"][0]["key"].as_str()), (Some(false), Some("missing")));
+}
+
+#[test]
+fn a_key_file_others_can_read_is_skipped_and_never_used() {
+    let t = Tmp::new();
+    let (base, hits) = fake_api(200, api_results());
+    let d = api_setup(&t, &base, Some(0o644));
+    let o = ks(&d, &["poll"], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("must be 0600"), "{}", out(&o));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    let p = ks(&d, &["providers"], NOW);
+    assert!(out(&p).contains("refused"));
+    no_key_anywhere(&d, &[&o, &p]);
+}
+
+#[test]
+fn a_401_needs_a_person_and_a_429_is_retry_later_without_echoing_the_key() {
+    let t = Tmp::new();
+    let (base, _) = fake_api(401, json!({"error": {"code": "SUBSCRIPTION_TOKEN_INVALID", "detail": format!("rejected {API_KEY}")}}).to_string());
+    let d = api_setup(&t, &base, Some(0o600));
+    let o = ks(&d, &["poll"], NOW);
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    let v = json_out(&o);
+    assert_eq!(v["stopped"][0]["status"], "blocked");
+    assert!(v["stopped"][0]["detail"].as_str().unwrap().contains("check the key"), "{v}");
+    no_key_anywhere(&d, &[&o]);
+
+    let t2 = Tmp::new();
+    let (base2, hits2) = fake_api(429, json!({"error": {"code": "RATE_LIMITED", "status": 429}}).to_string());
+    let d2 = api_setup(&t2, &base2, Some(0o600));
+    let o = ks(&d2, &["poll"], NOW);
+    assert!(o.status.success(), "a rate limit is not an error: {}", err(&o));
+    let v = json_out(&o);
+    assert_eq!(v["stopped"][0]["status"], "rate_limited");
+    assert!(v["stopped"][0]["detail"].as_str().unwrap().contains("retry later"));
+    // a poll a moment later is skipped by the pause, no request goes out
+    let o2 = ks(&d2, &["poll"], "2026-12-02T12:00:00Z");
+    assert!(json_out(&o2)["not_polled"].to_string().contains("retry later"));
+    assert_eq!(hits2.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_daily_cap_holds_across_runs() {
+    let t = Tmp::new();
+    let (base, hits) = fake_api(200, api_results());
+    let d = api_setup(&t, &base, Some(0o600));
+    let y = fs::read_to_string(d.join("discovery.yaml")).unwrap().replace("per_day: 5", "per_day: 1").replace("per_hour: 5", "per_hour: 1");
+    fs::write(d.join("discovery.yaml"), y).unwrap();
+    assert!(ks(&d, &["poll"], NOW).status.success());
+    // a day-later channel is due again, but the hour and day caps decide: same day, 7 hours on
+    let o = ks(&d, &["poll"], "2026-12-02T19:00:00Z");
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(json_out(&o)["not_polled"].to_string().contains("per_day cap reached"), "{}", out(&o));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}

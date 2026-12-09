@@ -152,7 +152,7 @@ A 카드에 "단일 서버를 전제한다"는 한계가 적혀 있다면, 그 �
 
 <!-- s:google -->
 ## Google 브라우저 수집 주의
-`/ks:research`가 쓰는 `google-browser` 엔진과 `ks discover`의 기본 공급자는 사용자 본인의 로그인 프로필로 Google 검색 결과 페이지를 자동으로 조회합니다. 이런 자동 조회는 Google 약관에 저촉될 위험이 있고, 그 위험은 사용하는 사람이 판단하고 감수해야 합니다. 기본값은 낮은 빈도(질의 사이 3~8초 간격, 프로필별 시간당 20회·하루 100회 쿼터)와 사람 개입 우선(CAPTCHA·동의·차단 화면이 나오면 멈춤)입니다. 탐지 회피는 하지 않습니다. Google 서비스 약관은 robots.txt를 따르지 않는 자동화 접근을 금지하고, google.com의 robots.txt는 `/search`를 허용하지 않습니다. 이 엔진을 쓰면 그 약관을 어길 수 있으며, 위반이 중대하거나 반복되면 Google이 계정을 정지할 수 있습니다. 평소 쓰는 계정 대신 이 용도 전용 Google 계정을 쓰기를 권합니다. 약관을 지키는 대안은 공식 API 어댑터(계획)입니다.
+`/ks:research`가 쓰는 `google-browser` 엔진과 `ks discover`의 기본 공급자는 사용자 본인의 로그인 프로필로 Google 검색 결과 페이지를 자동으로 조회합니다. 이런 자동 조회는 Google 약관에 저촉될 위험이 있고, 그 위험은 사용하는 사람이 판단하고 감수해야 합니다. 기본값은 낮은 빈도(질의 사이 3~8초 간격, 프로필별 시간당 20회·하루 100회 쿼터)와 사람 개입 우선(CAPTCHA·동의·차단 화면이 나오면 멈춤)입니다. 탐지 회피는 하지 않습니다. Google 서비스 약관은 robots.txt를 따르지 않는 자동화 접근을 금지하고, google.com의 robots.txt는 `/search`를 허용하지 않습니다. 이 엔진을 쓰면 그 약관을 어길 수 있으며, 위반이 중대하거나 반복되면 Google이 계정을 정지할 수 있습니다. 평소 쓰는 계정 대신 이 용도 전용 Google 계정을 쓰기를 권합니다. 약관을 지키는 대안은 공식 API입니다. `ks discover`에는 본인 키로 Brave Search API를 쓰는 `brave.search` 공급자가 있어 브라우저도 CAPTCHA도 필요 없습니다([docs/discover-api-search.md](docs/discover-api-search.md)에서 설정).
 
 <!-- s:docs -->
 ## 문서 지도와 라이선스

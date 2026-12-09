@@ -1,0 +1,112 @@
+# Discovery through a search API (`brave.search`)
+
+`ks discover` can read search results from the Brave Search API instead of driving a browser at Google. A key replaces the browser profile, so a poll runs unattended, meets no CAPTCHA, and stays within the API's terms.
+
+## Source of the API facts
+
+Read on **2026-12-09** (reading only; the API itself was never called):
+
+- Web Search overview: <https://api-dashboard.search.brave.com/app/documentation/web-search/get-started>
+- Rate limiting guide: <https://api-dashboard.search.brave.com/app/documentation/web-search/rate-limiting> (the "Guides › Rate limiting" page)
+- OpenAPI spec, version 1.0.0: <https://api-dashboard.search.brave.com/openapi.json> (parameters, `SearchResult`, `Profile`)
+
+`chub search "brave search api"` found no Brave entry, so the official pages were used. Check them again before you rely on a field: the API is versioned and changes.
+
+What the client uses:
+
+| Item | Value |
+|---|---|
+| Endpoint | `GET https://api.search.brave.com/res/v1/web/search` |
+| Auth | header `X-Subscription-Token: <key>` (never in the URL) |
+| Query parameters sent | `q` (≤ 600 characters, ≤ 75 words), `count` (1–20), `freshness`, `text_decorations=false` |
+| `freshness` values | `pd` 24 h, `pw` 7 days, `pm` 31 days, `py` 365 days, or `YYYY-MM-DDtoYYYY-MM-DD` |
+| Result list | `web.results[]`; each has `title`, `url`, `description`, `page_age`, `profile.name` |
+| Rate-limit answers | `429` with `error.code` `RATE_LIMITED` (per second, retry after the first value of `X-RateLimit-Reset`) or `QUOTA_LIMITED` (monthly, do not retry soon); `402` `CREDIT_EXHAUSTED` / `USAGE_LIMIT_EXCEEDED`. No `Retry-After` header |
+| Key errors | `401` / `403` (the exact `error.code` is UNVERIFIED; ks treats the status as the signal) |
+
+**UNVERIFIED** (not confirmed in the pages above; marked in the code too):
+
+- The exact time zone and format of `page_age`. It is documented as "the page's date, based on its published or last modified date". ks accepts an ISO date-time, reads a zone-less one as UTC, and stores null for anything else.
+- That `profile.name` is a publication name. ks stores it as `publication` when present.
+- Whether web results ever carry an author. The spec's `SearchResult` has none, so `author` is always null.
+- The `error.code` and body of `401`/`403`, and of `422`.
+- Which plans allow which `count`; a plan may ignore parameters rather than error.
+
+## Setup
+
+1. Get a key: create an account at <https://api-dashboard.search.brave.com>, subscribe to a Web Search plan, and create an API key. Plans and prices change; read the pricing page. A free plan, if offered, may be small.
+2. Save it as the only line of a file readable by you alone:
+
+   ```sh
+   mkdir -p ~/.ks/keys && chmod 700 ~/.ks/keys
+   ( umask 077; pbpaste > ~/.ks/keys/brave-search.key )   # or write it with your editor
+   chmod 600 ~/.ks/keys/brave-search.key
+   ```
+
+   A key file with any group or other permission is **refused**: the provider is skipped with a note until you `chmod 600` it. The key is never printed, logged, or stored anywhere else.
+3. Add the provider to `discovery.yaml` and a channel of kind `brave.search` (the channel arg is the query, with the usual operators such as `site:medium.com`):
+
+   ```yaml
+   providers:
+     brave:
+       builtin: brave
+       kinds: [brave.search]
+       api:
+         key_file: ~/.ks/keys/brave-search.key   # default
+         per_day: 50        # queries per UTC day
+         per_hour: 10       # queries per rolling hour
+         freshness: pw      # pd | pw | pm | py | YYYY-MM-DDtoYYYY-MM-DD
+         count: 20          # results per query, 1..20
+         timeout_secs: 20
+   ```
+
+   Unknown keys are errors. A kind can be served by one provider only, so drop `google.search` from `kinds` (or remove the `google` provider) if the same channels should use Brave.
+4. Check: `ks discover providers --dir D` shows `key_present: true`, the queries used today and the last status.
+
+## The caps
+
+`per_day` (UTC calendar day) and `per_hour` (rolling) count every request ks sent, answered or not, and persist in `D/api-search-state.json`, so they hold across runs and processes. The request is booked on disk before it is sent; if the state cannot be written, nothing is sent. When a cap is reached the provider's channels are skipped with a note (`skipped: … per_day cap reached`), not failed, and the next day or hour continues. Set the caps below your plan's limits. The plan's own monthly quota is the API's to enforce: ks only reacts to its `429`/`402` answer.
+
+## What happens on each outcome
+
+| Outcome | Result |
+|---|---|
+| No key file, or empty | poll skipped, note `no key: <path> does not exist`; no request; not a failure |
+| Key file mode not 0600 | skipped, note says `chmod 600`; the key is not read into a request |
+| Cap reached | skipped with the cap named |
+| `429` `RATE_LIMITED` | `rate_limited`, `retry later`; the provider pauses for the `X-RateLimit-Reset` seconds (1 s – 1 h) |
+| `429` `QUOTA_LIMITED`, `402` | `rate_limited`, `retry later`; paused 12 h per check |
+| `401`, `403` | `blocked`: "check the key"; `ks discover poll` exits 3 |
+| redirect, bad JSON, too large, `5xx`, timeout | `failed` |
+
+A skip is not a poll: it writes no `polls.jsonl` row, so the channel's statistics are untouched.
+
+## What is sent
+
+One HTTPS request per poll to `api.search.brave.com` and nowhere else: the channel's query, `count`, `freshness`, and your key in `X-Subscription-Token`. Nothing from your cards or topics goes along. The endpoint is checked to be https on that host; redirects are never followed (so the key cannot be sent elsewhere); proxies are ignored; the host's addresses go through the same public-address guard as `ks collect`; responses are capped at `collect.max_bytes`. Every message ks prints or stores is scrubbed of the key, and the tests check this.
+
+The titles and snippets that come back are untrusted web text: ks treats them as data, as with every provider.
+
+## Mapping
+
+| Item field | From |
+|---|---|
+| `url`, `title` | `url`, `title` (HTML tags removed) |
+| `snippet` | `description` |
+| `published_at` | `page_age`, when it is a date-time |
+| `publication` | `profile.name`, when present |
+| `author` | always null |
+
+Results are not cut at a position marker (a search ranks by relevance); URLs already known are dropped as duplicates, and a known URL among the results sets `reached_marker`.
+
+## A live check (two queries)
+
+Put one channel in a throwaway directory and poll it twice at most:
+
+```sh
+ks discover init --dir /tmp/ks-brave-check      # then edit discovery.yaml and topics.yaml as above
+ks discover poll --dir /tmp/ks-brave-check --max-channels 1
+ks discover providers --dir /tmp/ks-brave-check
+```
+
+`providers` should show `used_today: 1` and a last status starting `ok (N items)`.
