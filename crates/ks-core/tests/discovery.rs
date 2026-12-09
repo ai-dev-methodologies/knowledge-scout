@@ -306,7 +306,7 @@ fn known_ids_come_from_candidates_cards_fetch_events_and_queue() {
     let mut st = state();
     let a = stored(&mut st, "https://x.org/a", "Some title one", 0.3, Band::Review);
     st.known_cards.insert("card-id".into());
-    st.events.push(FetchEvent { id: "fetched-id".into(), url: "https://x.org/f".into(), event: FetchKind::Fetched, path: None, sha256: None, title: None, at: format_ts(now()) });
+    st.events.push(FetchEvent { id: "fetched-id".into(), url: "https://x.org/f".into(), event: FetchKind::Fetched, path: None, sha256: None, title: None, reason: None, at: format_ts(now()) });
     let k = Known::from_state(&st);
     assert!(k.has_id(&a) && k.has_id("card-id") && k.has_id("fetched-id"));
     assert!(!k.has_id("other"));
@@ -858,10 +858,10 @@ fn fetch_events_move_queue_state_once_and_noise_counts_against_the_channel() {
         let id = stored(&mut st, &url, &format!("Q {i}"), 0.8, Band::Accept);
         st.decisions.push(decision(&id, Decision::Accept, By::Auto, 0.8, now()));
         st.queue.insert(id.clone(), QueueRow { id: id.clone(), url: url.clone(), topic: "agent-memory".into(), priority: 0.8, enqueued_at: format_ts(now()), state: QueueState::Pending });
-        st.events.push(FetchEvent { id: id.clone(), url, event: kind, path: None, sha256: None, title: None, at: format_ts(now()) });
+        st.events.push(FetchEvent { id: id.clone(), url, event: kind, path: None, sha256: None, title: None, reason: None, at: format_ts(now()) });
         ids.push(id);
     }
-    st.events.push(FetchEvent { id: "unknown".into(), url: "https://x.org/u".into(), event: FetchKind::Fetched, path: None, sha256: None, title: None, at: format_ts(now()) });
+    st.events.push(FetchEvent { id: "unknown".into(), url: "https://x.org/u".into(), event: FetchKind::Fetched, path: None, sha256: None, title: None, reason: None, at: format_ts(now()) });
     let ing = cycle::ingest_fetch_events(&st);
     let q: BTreeMap<&str, QueueState> = ing.queue.iter().map(|r| (r.id.as_str(), r.state)).collect();
     assert_eq!(q.get(ids[0].as_str()), Some(&QueueState::Fetched));
@@ -878,6 +878,30 @@ fn fetch_events_move_queue_state_once_and_noise_counts_against_the_channel() {
     let counted = schedule::recount(&st);
     let c = counted.iter().find(|c| c.id == chan_id()).unwrap();
     assert_eq!((c.accepted, c.rejected), (3, 1));
+}
+
+#[test]
+fn a_skipped_fetch_event_is_terminal_and_is_not_a_failure_or_a_reject() {
+    let mut st = state();
+    st.channels.insert(chan_id(), channel(1, 0, 0, 1.0, Some(now())));
+    let url = "https://x.org/robots-no".to_string();
+    let id = stored(&mut st, &url, "Skip me", 0.8, Band::Accept);
+    st.decisions.push(decision(&id, Decision::Accept, By::Auto, 0.8, now()));
+    st.queue.insert(id.clone(), QueueRow { id: id.clone(), url: url.clone(), topic: "agent-memory".into(), priority: 0.8, enqueued_at: format_ts(now()), state: QueueState::Pending });
+    st.events.push(FetchEvent { id: id.clone(), url, event: FetchKind::Skipped, path: None, sha256: None, title: None, reason: Some("robots.txt disallows /robots-no".into()), at: format_ts(now()) });
+    let ing = cycle::ingest_fetch_events(&st);
+    assert_eq!(ing.queue.len(), 1);
+    assert_eq!(ing.queue[0].state, QueueState::Skipped);
+    assert_eq!(ing.collector_stops, 0, "skipped is terminal, not a collector stop");
+    for r in &ing.queue {
+        st.queue.insert(r.id.clone(), r.clone());
+    }
+    assert!(cycle::ingest_fetch_events(&st).queue.is_empty(), "applied once");
+    let c = schedule::recount(&st).into_iter().find(|c| c.id == chan_id()).map(|c| (c.accepted, c.rejected));
+    assert_eq!(c.unwrap_or((1, 0)), (1, 0), "no reject for the channel");
+    assert_eq!(ks_core::discovery::stats::stats(&st)["queue"]["skipped"], 1);
+    let line = serde_json::to_string(&st.events[0]).unwrap();
+    assert!(line.contains(r#""event":"skipped""#) && line.contains(r#""reason":"robots.txt disallows"#), "{line}");
 }
 
 // ---------------------------------------------------------------- provider output

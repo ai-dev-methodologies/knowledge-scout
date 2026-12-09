@@ -200,7 +200,8 @@ fn robots_disallow_is_a_recorded_skip_and_the_page_is_never_requested() {
     assert_eq!((rep.skipped_robots, rep.fetched), (1, 1), "{rep:?}");
     assert_eq!(s.pages(), ["/public/y"], "the disallowed path was never requested");
     let ev = rows(d.fetch_events());
-    assert_eq!((ev[0]["id"].as_str(), ev[0]["event"].as_str()), (Some("p1"), Some("failed")));
+    assert_eq!((ev[0]["id"].as_str(), ev[0]["event"].as_str()), (Some("p1"), Some("skipped")));
+    assert!(ev[0]["reason"].as_str().unwrap().contains("/private/x"), "contract §10: skipped carries a reason: {}", ev[0]);
     let log = rows(d.collect_log());
     assert_eq!(log[0]["result"], "skipped_robots");
     assert!(log[0]["detail"].as_str().unwrap().contains("/private/x"));

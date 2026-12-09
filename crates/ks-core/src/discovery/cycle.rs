@@ -47,7 +47,7 @@ pub struct Ingest {
     pub collector_stops: usize,
 }
 
-/// The queue state each id's latest fetch event implies. `login_required` and `blocked` mean the collector stopped
+/// The queue state each id's latest fetch event implies. `skipped` (not fetched on purpose) is terminal and no failure. `login_required` and `blocked` mean the collector stopped
 /// before the article: it stays pending. Idempotent: an event already reflected in the queue adds nothing.
 pub fn ingest_fetch_events(st: &State) -> Ingest {
     let mut out = Ingest::default();
@@ -60,6 +60,7 @@ pub fn ingest_fetch_events(st: &State) -> Ingest {
             FetchKind::Fetched => QueueState::Fetched,
             FetchKind::Failed => QueueState::Failed,
             FetchKind::Noise => QueueState::Noise,
+            FetchKind::Skipped => QueueState::Skipped,
             FetchKind::LoginRequired | FetchKind::Blocked => {
                 out.collector_stops += 1;
                 continue;

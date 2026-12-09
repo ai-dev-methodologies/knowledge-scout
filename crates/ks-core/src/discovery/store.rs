@@ -229,6 +229,8 @@ pub enum FetchKind {
     Fetched,
     Failed,
     Noise,
+    /// Deliberately not fetched (robots.txt disallows it, or policy). Terminal; `reason` is required.
+    Skipped,
     LoginRequired,
     Blocked,
 }
@@ -244,6 +246,9 @@ pub struct FetchEvent {
     pub sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Why, required for `skipped`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub at: String,
 }
 

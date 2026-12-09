@@ -34,7 +34,7 @@ pub fn pending(queue: &BTreeMap<String, QueueRow>, events: &[FetchEvent]) -> Vec
     let mut rows: Vec<QueueRow> = queue
         .values()
         .filter(|r| r.state == QueueState::Pending)
-        .filter(|r| !settled.get(&r.id).is_some_and(|e| matches!(e.event, FetchKind::Fetched | FetchKind::Failed | FetchKind::Noise)))
+        .filter(|r| !settled.get(&r.id).is_some_and(|e| matches!(e.event, FetchKind::Fetched | FetchKind::Failed | FetchKind::Noise | FetchKind::Skipped)))
         .cloned()
         .collect();
     rows.sort_by(|a, b| b.priority.total_cmp(&a.priority).then_with(|| a.enqueued_at.cmp(&b.enqueued_at)).then_with(|| a.id.cmp(&b.id)));
@@ -211,7 +211,7 @@ impl Collector {
         let stop = |kind: &'static str, key: &str, d: &str| Some(Stop { key: key.to_string(), kind, detail: d.to_string() });
         let at = format_ts(self.clock.now_ms() / 1000);
         let rel = |p: &Path| p.strip_prefix(self.dir.path()).unwrap_or(p).display().to_string();
-        let ev = |event: FetchKind| FetchEvent { id: row.id.clone(), url: row.url.clone(), event, path: None, sha256: None, title: None, at: at.clone() };
+        let ev = |event: FetchKind| FetchEvent { id: row.id.clone(), url: row.url.clone(), event, path: None, sha256: None, title: None, reason: None, at: at.clone() };
         let (event, result, detail, stop) = match outcome {
             Outcome::Fetched { path, sha256, title } => (Some(FetchEvent { path: Some(rel(&path)), sha256: Some(sha256), title, ..ev(FetchKind::Fetched) }), "fetched", None, None),
             Outcome::Failed(d) => (Some(ev(FetchKind::Failed)), "failed", Some(d), None),
@@ -220,8 +220,8 @@ impl Collector {
                 let st = if s { stop("login_required", &own, &detail) } else { None };
                 (Some(ev(FetchKind::LoginRequired)), "login_required", Some(detail), st)
             }
-            // the queue has no "skipped" event: a robots refusal is `failed` there, and the log says why
-            Outcome::Skipped(d) => (Some(ev(FetchKind::Failed)), "skipped_robots", Some(d), None),
+            // contract §10: a robots refusal is a terminal `skipped` event with its reason
+            Outcome::Skipped(d) => (Some(FetchEvent { reason: Some(d.clone()), ..ev(FetchKind::Skipped) }), "skipped_robots", Some(d), None),
             // a plain 403 for this page in two runs in a row: the page is forbidden, not the host throttling us
             Outcome::Blocked { detail, forbidden: true, .. } if self.last_event.get(&row.id) == Some(&FetchKind::Blocked) => {
                 (Some(ev(FetchKind::Failed)), "failed", Some(format!("{detail}; forbidden again after an earlier blocked run, so it is a failure")), None)
@@ -342,7 +342,7 @@ mod tests {
         QueueRow { id: id.into(), url: format!("https://e.com/{id}"), topic: "t".into(), priority, enqueued_at: at.into(), state }
     }
     fn event(id: &str, event: FetchKind) -> FetchEvent {
-        FetchEvent { id: id.into(), url: format!("https://e.com/{id}"), event, path: None, sha256: None, title: None, at: "2026-12-07T00:00:00Z".into() }
+        FetchEvent { id: id.into(), url: format!("https://e.com/{id}"), event, path: None, sha256: None, title: None, reason: None, at: "2026-12-07T00:00:00Z".into() }
     }
     fn queue(rows: Vec<QueueRow>) -> BTreeMap<String, QueueRow> {
         latest_by_id(rows, |r| r.id.clone())
