@@ -176,9 +176,15 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
           rustc --version
 
-      # No musl-tools from apt: the Rust musl target ships its own crt objects and libc.a (self-contained linking,
-      # static by default), and no dependency compiles C for this target.
+      # The Rust musl target ships its own crt objects and libc.a (self-contained, static linking). Since 0.4.0 one
+      # dependency compiles C for this target: `ring` (rustls, used by `ks collect`'s HTTPS fetcher), so the build
+      # needs a musl C compiler. musl-tools provides `musl-gcc`; point cc-rs at it for the musl target.
+      - name: Install musl C compiler (for ring)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+
       - name: Build
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
         run: cargo build --release --target x86_64-unknown-linux-musl --locked -p ks-cli
 
       - name: Check and package
