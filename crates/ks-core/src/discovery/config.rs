@@ -215,8 +215,9 @@ pub struct ApiSearchConfig {
     /// Results per query, 1..=20.
     pub count: u32,
     pub timeout_secs: u64,
-    /// TEST ONLY: replaces the adapter's endpoint. It must be https on the adapter's own host, unless `collect.allow_http`
-    /// is on, which also lets `http://127.0.0.1:<port>` through.
+    /// TEST ONLY, never read from discovery.yaml (an `endpoint` key there is an unknown key): replaces the adapter's
+    /// endpoint. The CLI sets it only from `apisearch::TEST_ENDPOINT_ENV`; `apisearch::check_endpoint` decides.
+    #[serde(skip)]
     pub endpoint: Option<String>,
 }
 
@@ -443,9 +444,6 @@ impl DiscoveryConfig {
                 (None, Some(b)) if b == "brave" => {
                     if let Some(a) = &p.api {
                         a.validate().map_err(|m| at(&m))?;
-                        if let Some(ep) = &a.endpoint {
-                            crate::discovery::apisearch::check_endpoint(ep, crate::discovery::apisearch::BRAVE_HOST, self.collect.allow_http).map_err(|m| at(&m))?;
-                        }
                     }
                     if let Some(k) = p.kinds.iter().find(|k| k.as_str() != "brave.search") {
                         return Err(at(&format!("builtin brave serves the kind brave.search, not {k}")));

@@ -204,6 +204,19 @@ fn plan(d: &DirArg) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// An API search provider's `api:` block, and whether a test pointed it at a fake API on 127.0.0.1. Only the
+/// environment variable `apisearch::TEST_ENDPOINT_ENV` does that; discovery.yaml cannot.
+fn api_config(p: &ProviderConfig) -> (ks_core::discovery::config::ApiSearchConfig, bool) {
+    let mut c = p.api.clone().unwrap_or_default();
+    match std::env::var(apisearch::TEST_ENDPOINT_ENV) {
+        Ok(ep) if !ep.is_empty() => {
+            c.endpoint = Some(ep);
+            (c, true)
+        }
+        _ => (c, false),
+    }
+}
+
 /// The providers discovery.yaml declares, ready to poll.
 fn providers(dir: &Dir, st: &State, now: Ts, clock: &apisearch::Clock) -> Result<ProviderSet> {
     let mut set = ProviderSet::default();
@@ -217,8 +230,9 @@ fn providers(dir: &Dir, st: &State, now: Ts, clock: &apisearch::Clock) -> Result
             }),
             (None, Some("google")) => Box::new(GoogleProvider::new(p, seen_ids(st), now)?),
             (None, Some("brave")) => {
-                let ctx = ApiCtx { state_path: dir.api_search_state(), allow_http: st.config.collect.allow_http, max_bytes: st.config.collect.max_bytes, seen: seen_ids(st), clock: clock.clone() };
-                Box::new(ApiSearchProvider::new(name, apisearch::brave(), p.api.clone().unwrap_or_default(), ctx).map_err(anyhow::Error::msg)?)
+                let (api, test_loopback) = api_config(p);
+                let ctx = ApiCtx { state_path: dir.api_search_state(), test_loopback, max_bytes: st.config.collect.max_bytes, seen: seen_ids(st), clock: clock.clone() };
+                Box::new(ApiSearchProvider::new(name, apisearch::brave(), api, ctx).map_err(anyhow::Error::msg)?)
             }
             _ => bail!("providers.{name}: set exactly one of exec and builtin"),
         };
@@ -238,7 +252,7 @@ fn show_providers(d: &DirArg) -> Result<ExitCode> {
         .iter()
         .map(|(name, p)| match (p.builtin.as_deref(), &p.exec) {
             (Some("brave"), _) => {
-                let mut v = serde_json::to_value(apisearch::status(name, &p.api.clone().unwrap_or_default(), &dir.api_search_state(), now)).expect("status serializes");
+                let mut v = serde_json::to_value(apisearch::status(name, &api_config(p).0, &dir.api_search_state(), now)).expect("status serializes");
                 v["type"] = json!("api-search:brave");
                 v
             }

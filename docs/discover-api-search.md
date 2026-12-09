@@ -61,7 +61,7 @@ What the client uses:
    ```
 
    Unknown keys are errors. A kind can be served by one provider only, so drop `google.search` from `kinds` (or remove the `google` provider) if the same channels should use Brave.
-4. Check: `ks discover providers --dir D` shows `key_present: true`, the queries used today and the last status.
+4. Check: `ks discover providers --dir D` shows `key_present: true`, the endpoint (always the URL above), the queries used today and the last status.
 
 ## The caps
 
@@ -83,7 +83,7 @@ A skip is not a poll: it writes no `polls.jsonl` row, so the channel's statistic
 
 ## What is sent
 
-One HTTPS request per poll to `api.search.brave.com` and nowhere else: the channel's query, `count`, `freshness`, and your key in `X-Subscription-Token`. Nothing from your cards or topics goes along. The endpoint is checked to be https on that host; redirects are never followed (so the key cannot be sent elsewhere); proxies are ignored; the host's addresses go through the same public-address guard as `ks collect`; responses are capped at `collect.max_bytes`. Every message ks prints or stores is scrubbed of the key, and the tests check this.
+One HTTPS request per poll to `api.search.brave.com` and nowhere else: the channel's query, `count`, `freshness`, and your key in `X-Subscription-Token`. Nothing from your cards or topics goes along. The endpoint is fixed: exactly `https://api.search.brave.com/res/v1/web/search` (scheme, host, default port and path). `discovery.yaml` has no endpoint key, and `collect.allow_http` does not apply to it. Only the test suite points a provider at a fake API on `127.0.0.1`, through the environment variable `KS_TEST_BRAVE_ENDPOINT`, which must carry the same path. Never set that variable outside tests. `ks discover providers` shows the endpoint in effect; redirects are never followed (so the key cannot be sent elsewhere); proxies are ignored; the host's addresses go through the same public-address guard as `ks collect`; responses are capped at `collect.max_bytes`. Every message ks prints or stores is scrubbed of the key, and the tests check this.
 
 The titles and snippets that come back are untrusted web text: ks treats them as data, as with every provider.
 

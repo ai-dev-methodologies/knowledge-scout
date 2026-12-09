@@ -139,7 +139,16 @@ fn ks(dir: &Path, args: &[&str], now: &str) -> Output {
         c.env_remove(k);
     }
     c.env(FAKE, "1").env(FAKE_LOG, dir.join("provider-requests.log"));
+    // a fake Brave API: the test-only variable is the one way to point brave at it (see test_endpoint)
+    match fs::read_to_string(test_endpoint(dir)) {
+        Ok(ep) => c.env("KS_TEST_BRAVE_ENDPOINT", ep),
+        Err(_) => c.env_remove("KS_TEST_BRAVE_ENDPOINT"),
+    };
     c.output().unwrap()
+}
+/// Where a test writes the fake API's endpoint for `ks` to pass on (next to D, not in it).
+fn test_endpoint(dir: &Path) -> PathBuf {
+    dir.parent().unwrap().join("test-endpoint")
 }
 fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
@@ -608,12 +617,10 @@ fn api_setup(t: &Tmp, base: &str, key_mode: Option<u32>) -> PathBuf {
     }
     fs::write(
         d.join("discovery.yaml"),
-        format!(
-            "collect:\n  allow_http: true\nproviders:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    api:\n      key_file: {}\n      endpoint: {base}/res/v1/web/search\n      per_day: 5\n      per_hour: 5\n",
-            key.display()
-        ),
+        format!("providers:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    api:\n      key_file: {}\n      per_day: 5\n      per_hour: 5\n", key.display()),
     )
     .unwrap();
+    fs::write(test_endpoint(&d), format!("{base}/res/v1/web/search")).unwrap();
     fs::write(
         d.join("topics.yaml"),
         "topics:\n  - id: mem\n    title: Agent memory\n    keywords:\n      core: [agent memory, long-term memory]\n      adjacent: [vector database]\n    channels:\n      - {kind: brave.search, arg: \"agent memory\"}\n",
@@ -662,6 +669,7 @@ fn a_brave_search_channel_is_polled_through_ks_discover_poll_and_providers_shows
     let row = &pv["providers"][0];
     assert_eq!((row["provider"].as_str(), row["key_present"].as_bool(), row["used_today"].as_u64(), row["per_day"].as_u64()), (Some("brave"), Some(true), Some(2), Some(5)), "{pv}");
     assert!(row["last_status"].as_str().unwrap().starts_with("ok"));
+    assert_eq!(row["endpoint"].as_str(), Some(format!("{base}/res/v1/web/search").as_str()), "the effective endpoint is shown");
     no_key_anywhere(&d, &[&o, &o2, &p]);
 }
 
@@ -796,7 +804,8 @@ fn a_provider_capped_mid_run_hands_its_pages_to_the_next_channel() {
     fs::write(t.join("absent.key"), format!("{API_KEY}\n")).unwrap();
     fs::set_permissions(t.join("absent.key"), fs::Permissions::from_mode(0o600)).unwrap();
     let y = fs::read_to_string(d.join("discovery.yaml")).unwrap();
-    fs::write(d.join("discovery.yaml"), format!("collect:\n  allow_http: true\n{y}      endpoint: {base}/res/v1/web/search\n      per_hour: 1\n")).unwrap();
+    fs::write(d.join("discovery.yaml"), format!("{y}      per_hour: 1\n")).unwrap();
+    fs::write(test_endpoint(&d), format!("{base}/res/v1/web/search")).unwrap();
     let o = ks(&d, &["poll"], NOW);
     assert!(o.status.success(), "{}", err(&o));
     let v = json_out(&o);
@@ -804,4 +813,19 @@ fn a_provider_capped_mid_run_hands_its_pages_to_the_next_channel() {
     assert_eq!(polled, ["brave", "fake"], "{v}");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert!(v["not_polled"].to_string().contains("per_hour cap reached"), "{v}");
+}
+
+#[test]
+fn a_production_config_cannot_send_the_key_to_a_local_port() {
+    let t = Tmp::new();
+    let (base, hits) = fake_api(200, api_results());
+    let d = api_setup(&t, &base, Some(0o600));
+    let y = fs::read_to_string(d.join("discovery.yaml")).unwrap();
+    fs::write(d.join("discovery.yaml"), format!("collect:\n  allow_http: true\n{y}      endpoint: {base}/res/v1/web/search\n")).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ks"));
+    c.args(["discover", "poll", "--now", NOW, "--dir"]).arg(&d).env_remove("KS_TEST_BRAVE_ENDPOINT");
+    let o = c.output().unwrap();
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(err(&o).contains("endpoint"), "{}", err(&o));
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "no request");
 }

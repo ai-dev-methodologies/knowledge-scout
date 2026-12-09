@@ -1,6 +1,6 @@
 //! API search provider (`brave.search`) against a fake API on 127.0.0.1 (the test-only `allow_http` switch). The real
 //! API is never called: there is no key. Field names follow docs/discover-api-search.md (UNVERIFIED ones are marked there).
-use ks_core::discovery::apisearch::{brave, check_endpoint, fixed_clock, status, ApiCtx, ApiSearchProvider, Clock, BRAVE_HOST};
+use ks_core::discovery::apisearch::{brave, check_endpoint, fixed_clock, status, ApiCtx, ApiSearchProvider, Clock, BRAVE_ENDPOINT};
 use ks_core::discovery::canonical::{candidate_id, canonical_url};
 use ks_core::discovery::clock::parse_ts;
 use ks_core::discovery::config::{ApiSearchConfig, DiscoveryConfig};
@@ -97,7 +97,7 @@ fn cfg(_t: &Tmp, f: &Fake, key: PathBuf) -> ApiSearchConfig {
 }
 
 fn provider(t: &Tmp, c: ApiSearchConfig, seen: HashSet<String>, now: &str) -> ApiSearchProvider {
-    ApiSearchProvider::new("brave", brave(), c, ApiCtx { state_path: t.state(), allow_http: true, max_bytes: 1 << 20, seen, clock: fixed_clock(parse_ts(now).unwrap()) }).unwrap()
+    ApiSearchProvider::new("brave", brave(), c, ApiCtx { state_path: t.state(), test_loopback: true, max_bytes: 1 << 20, seen, clock: fixed_clock(parse_ts(now).unwrap()) }).unwrap()
 }
 
 fn req(arg: &str) -> PollRequest {
@@ -306,28 +306,33 @@ fn a_key_file_readable_by_others_is_refused() {
 
 #[test]
 fn the_endpoint_is_https_on_the_api_host_only() {
-    assert!(check_endpoint("https://api.search.brave.com/res/v1/web/search", BRAVE_HOST, false).is_ok());
+    assert!(check_endpoint("https://api.search.brave.com/res/v1/web/search", BRAVE_ENDPOINT, false).is_ok());
     for bad in [
         "http://api.search.brave.com/res/v1/web/search",
         "https://evil.example/res/v1/web/search",
-        "https://api.search.brave.com.evil.example/x",
-        "https://user:pw@api.search.brave.com/x",
-        "http://127.0.0.1:9/x",
-        "ftp://api.search.brave.com/x",
+        "https://api.search.brave.com.evil.example/res/v1/web/search",
+        "https://user:pw@api.search.brave.com/res/v1/web/search",
+        "https://api.search.brave.com:8443/res/v1/web/search",
+        "https://api.search.brave.com/res/v1/summarizer/search",
+        "https://api.search.brave.com/res/v1/web/search?q=x",
+        "https://api.search.brave.com/res/v1/web/search#x",
+        "http://127.0.0.1:9/res/v1/web/search",
+        "ftp://api.search.brave.com/res/v1/web/search",
         "not a url",
     ] {
-        assert!(check_endpoint(bad, BRAVE_HOST, false).is_err(), "{bad}");
+        assert!(check_endpoint(bad, BRAVE_ENDPOINT, false).is_err(), "{bad}");
     }
-    assert!(check_endpoint("http://127.0.0.1:9/x", BRAVE_HOST, true).is_ok(), "the test switch lets 127.0.0.1 through");
-    assert!(check_endpoint("http://127.0.0.2:9/x", BRAVE_HOST, true).is_err());
-    assert!(check_endpoint("https://evil.example/x", BRAVE_HOST, true).is_err(), "the switch does not open other hosts");
+    assert!(check_endpoint("http://127.0.0.1:9/res/v1/web/search", BRAVE_ENDPOINT, true).is_ok(), "the test switch lets 127.0.0.1 through");
+    for bad in ["http://127.0.0.1:9/x", "http://127.0.0.2:9/res/v1/web/search", "https://evil.example/res/v1/web/search", "http://u:p@127.0.0.1:9/res/v1/web/search"] {
+        assert!(check_endpoint(bad, BRAVE_ENDPOINT, true).is_err(), "the switch opens nothing else: {bad}");
+    }
     // the provider refuses to be built on a bad endpoint
     let t = Tmp::new();
     let mut c = ApiSearchConfig { key_file: t.key(0o600), endpoint: Some("https://evil.example/x".into()), ..ApiSearchConfig::default() };
-    let ctx = || ApiCtx { state_path: t.state(), allow_http: false, max_bytes: 1 << 20, seen: HashSet::new(), clock: fixed_clock(0) };
+    let ctx = || ApiCtx { state_path: t.state(), test_loopback: false, max_bytes: 1 << 20, seen: HashSet::new(), clock: fixed_clock(0) };
     assert!(ApiSearchProvider::new("brave", brave(), c.clone(), ctx()).is_err());
-    c.endpoint = Some("http://127.0.0.1:9/x".into());
-    assert!(ApiSearchProvider::new("brave", brave(), c, ctx()).is_err(), "plain http needs allow_http");
+    c.endpoint = Some("http://127.0.0.1:9/res/v1/web/search".into());
+    assert!(ApiSearchProvider::new("brave", brave(), c, ctx()).is_err(), "plain http needs test_loopback");
 }
 
 #[test]
@@ -407,7 +412,7 @@ fn a_request_is_booked_at_the_time_it_is_sent_not_when_the_run_started() {
     let f = fake(|_, _| (200, vec![], ok_body()));
     let mut c = cfg(&t, &f, t.key(0o600));
     (c.per_day, c.per_hour) = (1, 1);
-    let ctx = |clock: Clock| ApiCtx { state_path: t.state(), allow_http: true, max_bytes: 1 << 20, seen: HashSet::new(), clock };
+    let ctx = |clock: Clock| ApiCtx { state_path: t.state(), test_loopback: true, max_bytes: 1 << 20, seen: HashSet::new(), clock };
     // the run starts at 12:00; slow providers ahead of it (or a wait for the lock) take 40 minutes
     let (clock, at) = moving(NOW);
     let mut p = ApiSearchProvider::new("brave", brave(), c.clone(), ctx(clock)).unwrap();
@@ -423,7 +428,7 @@ fn a_request_is_booked_at_the_time_it_is_sent_not_when_the_run_started() {
     let t = Tmp::new();
     let mut c = cfg(&t, &f, t.key(0o600));
     c.per_day = 1;
-    let ctx = |clock: Clock| ApiCtx { state_path: t.state(), allow_http: true, max_bytes: 1 << 20, seen: HashSet::new(), clock };
+    let ctx = |clock: Clock| ApiCtx { state_path: t.state(), test_loopback: true, max_bytes: 1 << 20, seen: HashSet::new(), clock };
     let (clock, at) = moving("2026-12-09T23:55:00Z");
     let mut p = ApiSearchProvider::new("brave", brave(), c.clone(), ctx(clock)).unwrap();
     at.store(parse_ts("2026-12-10T00:10:00Z").unwrap(), Ordering::SeqCst);
@@ -432,4 +437,17 @@ fn a_request_is_booked_at_the_time_it_is_sent_not_when_the_run_started() {
     let mut next = ApiSearchProvider::new("brave", brave(), c, ctx(clock)).unwrap();
     assert!(next.unavailable().is_some_and(|w| w.contains("per_day")), "booked on 12-10");
     assert_eq!(f.log.lock().unwrap().len(), 2, "requests sent");
+}
+
+#[test]
+fn no_discovery_yaml_can_move_the_endpoint() {
+    for (collect, ep) in [
+        ("collect: {test_loopback: true}\n", "http://127.0.0.1:8080/res/v1/web/search"),
+        ("", "https://api.search.brave.com/res/v1/summarizer/search"),
+        ("", "https://api.search.brave.com:8443/res/v1/web/search"),
+        ("", "https://api.search.brave.com/res/v1/web/search"),
+    ] {
+        let y = format!("{collect}providers:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    api: {{endpoint: '{ep}'}}\n");
+        assert!(DiscoveryConfig::parse(&y).is_err(), "{collect}{ep}");
+    }
 }

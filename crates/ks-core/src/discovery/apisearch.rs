@@ -6,7 +6,8 @@
 //! query parameters and how results and errors look. The first adapter is `brave` (kind `brave.search`);
 //! docs/discover-api-search.md records the source of every field.
 //!
-//! Safety: the endpoint must be https on the adapter's own host (`check_endpoint`); redirects are never followed, so the
+//! Safety: the endpoint is the adapter's own https URL, exactly (`check_endpoint`); only a test can replace it, through
+//! `ApiCtx::test_loopback` (the CLI sets that from `TEST_ENDPOINT_ENV` alone, never from discovery.yaml); redirects are never followed, so the
 //! key cannot be sent anywhere else; the key travels only in the adapter's header; every message that leaves this
 //! module is scrubbed of the key.
 use super::clock::{format_ts, parse_ts, Ts, DAY, HOUR};
@@ -22,7 +23,10 @@ use std::time::Duration;
 use url::Url;
 
 pub const BRAVE_HOST: &str = "api.search.brave.com";
-const BRAVE_ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search";
+pub const BRAVE_ENDPOINT: &str = "https://api.search.brave.com/res/v1/web/search";
+/// TEST ONLY: the environment variable through which the CLI tests point a provider at a fake API on 127.0.0.1. It is
+/// the only way to replace the endpoint from outside the code; discovery.yaml has no endpoint key.
+pub const TEST_ENDPOINT_ENV: &str = "KS_TEST_BRAVE_ENDPOINT";
 /// Error bodies are read up to this many bytes.
 const ERROR_BODY_MAX: u64 = 64 << 10;
 /// After a monthly-quota or credit error the provider waits this long before it asks again.
@@ -145,20 +149,20 @@ impl ApiAdapter for Brave {
     }
 }
 
-/// The endpoint a provider may call: https on `host` (no credentials in the URL), or with `allow_http` (tests only) also
-/// `http(s)://127.0.0.1:<port>`.
-pub fn check_endpoint(endpoint: &str, host: &str, allow_http: bool) -> Result<Url, String> {
+/// The endpoint a provider may call: exactly `real` (scheme, host, default port, path; no query, fragment or
+/// credentials), or with `test_loopback` (tests only) the same path on `http(s)://127.0.0.1:<port>`.
+pub fn check_endpoint(endpoint: &str, real: &str, test_loopback: bool) -> Result<Url, String> {
     let u = Url::parse(endpoint).map_err(|_| "endpoint is not a URL".to_string())?;
+    let r = Url::parse(real).map_err(|_| "the adapter's endpoint is not a URL".to_string())?;
     if !u.username().is_empty() || u.password().is_some() {
         return Err("endpoint must not carry credentials".into());
     }
-    let h = u.host_str().unwrap_or("");
-    let real = u.scheme() == "https" && h == host && u.port().is_none();
-    let test = allow_http && matches!(u.scheme(), "http" | "https") && h == "127.0.0.1";
-    if real || test {
+    let plain = u.query().is_none() && u.fragment().is_none();
+    let test = test_loopback && matches!(u.scheme(), "http" | "https") && u.host_str() == Some("127.0.0.1") && u.path() == r.path();
+    if plain && (u == r || test) {
         Ok(u)
     } else {
-        Err(format!("endpoint must be https://{host}/… (got {}://{h})", u.scheme()))
+        Err(format!("endpoint must be {real} (got {}://{}{})", u.scheme(), u.host_str().unwrap_or(""), u.path()))
     }
 }
 
@@ -281,8 +285,9 @@ pub fn fixed_clock(t: Ts) -> Clock {
 /// What the provider needs from its surroundings.
 pub struct ApiCtx {
     pub state_path: PathBuf,
-    /// `collect.allow_http`: TEST ONLY, lets `http://127.0.0.1` through.
-    pub allow_http: bool,
+    /// TEST ONLY: lets `cfg.endpoint` be `http(s)://127.0.0.1:<port>` with the real path, and the resolver reach
+    /// loopback. The CLI sets it only when `TEST_ENDPOINT_ENV` is set, never from discovery.yaml.
+    pub test_loopback: bool,
     /// Largest response body read (`collect.max_bytes`).
     pub max_bytes: u64,
     /// Candidate ids already known: a result among them means the list reached what an earlier poll saw.
@@ -309,7 +314,7 @@ fn short(s: &str) -> String {
 impl ApiSearchProvider {
     pub fn new(name: &str, adapter: Box<dyn ApiAdapter>, cfg: ApiSearchConfig, ctx: ApiCtx) -> Result<ApiSearchProvider, String> {
         cfg.validate().map_err(|m| format!("providers.{name}: {m}"))?;
-        let endpoint = check_endpoint(cfg.endpoint.as_deref().unwrap_or(adapter.endpoint()), adapter.host(), ctx.allow_http).map_err(|m| format!("providers.{name}: {m}"))?;
+        let endpoint = check_endpoint(cfg.endpoint.as_deref().unwrap_or(adapter.endpoint()), adapter.endpoint(), ctx.test_loopback).map_err(|m| format!("providers.{name}: {m}"))?;
         // no redirects (the key must not leave the API host), no proxy, every resolved address checked
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(cfg.timeout_secs)))
@@ -319,7 +324,7 @@ impl ApiSearchProvider {
             .proxy(None)
             .user_agent(format!("knowledge-scout/{} (+ks discover)", env!("CARGO_PKG_VERSION")))
             .build();
-        let resolver = GuardedResolver { inner: Default::default(), test_loopback: ctx.allow_http };
+        let resolver = GuardedResolver { inner: Default::default(), test_loopback: ctx.test_loopback };
         let agent = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), resolver);
         Ok(ApiSearchProvider { name: name.to_string(), adapter, cfg, ctx, endpoint, agent })
     }
@@ -479,6 +484,8 @@ impl Provider for ApiSearchProvider {
 pub struct ProviderStatus {
     pub provider: String,
     pub kind: String,
+    /// The URL requests go to (a test's fake API shows here).
+    pub endpoint: String,
     pub key_present: bool,
     /// `present`, `missing`, or `refused: <why>`.
     pub key: String,
@@ -501,6 +508,7 @@ pub fn status(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> 
     ProviderStatus {
         provider: name.to_string(),
         kind: "brave.search".to_string(),
+        endpoint: cfg.endpoint.clone().unwrap_or_else(|| BRAVE_ENDPOINT.to_string()),
         key_present: key == "present",
         key,
         used_today: e.used_today(now),
