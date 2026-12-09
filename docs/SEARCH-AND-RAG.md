@@ -50,7 +50,7 @@ The thresholds are proposals, not measured conclusions. Fix them before you meas
 | You often describe a situation without naming a technology, or want a technique from another field | Embeddings; if still not enough, search raw text chunks |
 | You need to search articles that have no card, or a detail that is not on any card | Embeddings of raw text chunks (RAG in the narrow sense) |
 | Korean questions must find English articles directly | Multilingual embeddings. Text matching cannot cross languages, and the Redis search engine's stemming list has no Korean |
-| A search often fills all 40 candidate slots | Rank by score (BM25 or embedding distance) instead of by number of matched terms |
+| A search often fills all 40 candidate slots | BM25-style scoring is already used (0.4.0); next, rank by embedding distance |
 | About 20,000 cards, or hundreds of articles arriving per week | Re-check ranking and index freshness first |
 | 1 million vectors or more, or tens of queries per second | An HNSW index in Redis; only then a dedicated vector database |
 

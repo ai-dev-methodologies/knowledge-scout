@@ -32,7 +32,7 @@ Additional rules:
 
 ## Order within the same tier
 
-Keep the `rank` order given by `ks_search` as is. That order is determined by the number of matched terms, the number of text matches, rare terms, and id. Write `matched_terms` in the table as well to show the basis for the order.
+Keep the `rank` order given by `ks_search` as is. That order is a BM25-style score (rarer terms and query words weigh more, title matches weigh more, a card that matches more of the explicit `terms` scores higher), with ties broken by id. Write `matched_terms` in the table as well to show the basis for the order.
 
 ## How a card's limits are used
 
