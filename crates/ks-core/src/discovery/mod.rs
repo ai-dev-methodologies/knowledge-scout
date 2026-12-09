@@ -15,6 +15,7 @@
 //! calibrate `τ_hi` (`calibrate`). No step needs an LLM, and every number is computed from the files, so a cycle can be
 //! replayed and checked.
 
+pub mod apisearch;
 pub mod calibrate;
 pub mod canonical;
 pub mod clock;

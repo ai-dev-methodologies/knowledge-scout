@@ -85,6 +85,11 @@ pub struct PollResult {
 }
 
 pub trait Provider {
+    /// Why this provider cannot be polled right now (no key, a query cap reached, a pause after a rate limit): the
+    /// cycle skips its channels with this note, which is not a failure and stops nothing. `None`: go ahead.
+    fn unavailable(&mut self) -> Option<String> {
+        None
+    }
     fn poll(&mut self, req: &PollRequest) -> PollResult;
     /// Whether lists come newest first, so the newest item of one poll (the marker) ends the next poll's list. A provider
     /// that ranks otherwise (a search engine ranks by relevance) returns false: its lists are never cut at a marker and

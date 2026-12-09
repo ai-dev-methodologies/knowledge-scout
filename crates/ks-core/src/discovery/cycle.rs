@@ -181,6 +181,10 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
             report.not_polled.push((ch.id.clone(), format!("provider {name} stopped earlier in this cycle")));
             continue;
         }
+        if let Some(why) = provider.unavailable() {
+            report.not_polled.push((ch.id.clone(), format!("skipped: {why}")));
+            continue;
+        }
         let max_pages = cfg.max_pages_per_poll.min(left);
         if max_pages == 0 {
             report.not_polled.push((ch.id.clone(), "no discovery pages left today".into()));

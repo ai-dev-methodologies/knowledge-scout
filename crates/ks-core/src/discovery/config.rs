@@ -194,6 +194,56 @@ pub struct ProviderConfig {
     /// Built-in google: only results from the last N days (`after:` in the query).
     #[serde(default = "d_window_days")]
     pub window_days: u32,
+    /// Built-in `brave` (an API search provider): its settings. Absent: all defaults.
+    #[serde(default)]
+    pub api: Option<ApiSearchConfig>,
+}
+
+/// The `api:` block of an API search provider (`builtin: brave`, channel kind `brave.search`; docs/discover-api-search.md).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ApiSearchConfig {
+    /// The file holding the API key (one line). Must be mode 0600 or it is refused; its content is never logged.
+    /// A leading `~/` is the home directory.
+    pub key_file: PathBuf,
+    /// Most queries per UTC day (persisted in `api-search-state.json`).
+    pub per_day: u32,
+    /// Most queries in any rolling hour.
+    pub per_hour: u32,
+    /// Only pages of this age: `pd` (24 h), `pw` (7 days), `pm` (31 days), `py` (365 days) or `YYYY-MM-DDtoYYYY-MM-DD`.
+    pub freshness: String,
+    /// Results per query, 1..=20.
+    pub count: u32,
+    pub timeout_secs: u64,
+    /// TEST ONLY: replaces the adapter's endpoint. It must be https on the adapter's own host, unless `collect.allow_http`
+    /// is on, which also lets `http://127.0.0.1:<port>` through.
+    pub endpoint: Option<String>,
+}
+
+impl Default for ApiSearchConfig {
+    fn default() -> Self {
+        ApiSearchConfig { key_file: PathBuf::from("~/.ks/keys/brave-search.key"), per_day: 50, per_hour: 10, freshness: "pw".into(), count: 20, timeout_secs: 20, endpoint: None }
+    }
+}
+
+impl ApiSearchConfig {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.per_day < 1 || self.per_hour < 1 || self.timeout_secs < 1 {
+            return Err("api: per_day, per_hour and timeout_secs must be at least 1".into());
+        }
+        if !(1..=20).contains(&self.count) {
+            return Err("api: count must be 1..=20".into());
+        }
+        let f = &self.freshness;
+        let range = regex::Regex::new(r"^\d{4}-\d{2}-\d{2}to\d{4}-\d{2}-\d{2}$").expect("static regex");
+        if !(matches!(f.as_str(), "pd" | "pw" | "pm" | "py") || range.is_match(f)) {
+            return Err(format!("api: freshness {f:?} must be pd, pw, pm, py or YYYY-MM-DDtoYYYY-MM-DD"));
+        }
+        if self.key_file.as_os_str().is_empty() {
+            return Err("api: key_file must not be empty".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -385,8 +435,23 @@ impl DiscoveryConfig {
                         return Err(at(&format!("exec[0] {first:?} is a script, which would run through its shebang; start exec with its interpreter, e.g. [python3, {first}]")));
                     }
                 }
-                (None, Some(b)) if b == "google" => {}
-                (None, Some(b)) => return Err(at(&format!("unknown builtin {b:?} (known: google)"))),
+                (None, Some(b)) if b == "google" => {
+                    if p.api.is_some() {
+                        return Err(at("api: is only for builtin: brave"));
+                    }
+                }
+                (None, Some(b)) if b == "brave" => {
+                    if let Some(a) = &p.api {
+                        a.validate().map_err(|m| at(&m))?;
+                        if let Some(ep) = &a.endpoint {
+                            crate::discovery::apisearch::check_endpoint(ep, crate::discovery::apisearch::BRAVE_HOST, self.collect.allow_http).map_err(|m| at(&m))?;
+                        }
+                    }
+                    if let Some(k) = p.kinds.iter().find(|k| k.as_str() != "brave.search") {
+                        return Err(at(&format!("builtin brave serves the kind brave.search, not {k}")));
+                    }
+                }
+                (None, Some(b)) => return Err(at(&format!("unknown builtin {b:?} (known: google, brave)"))),
                 _ => return Err(at("set exactly one of exec and builtin")),
             }
             if p.kinds.is_empty() {
@@ -568,6 +633,17 @@ providers:
     window_days: 7           # only results from the last 7 days (an after: date in the query)
     items_per_page: 10
     timeout_secs: 600
+  # An API search provider (no browser, no CAPTCHA): see docs/discover-api-search.md. Save the key to key_file with mode 0600.
+  # brave:
+  #   builtin: brave
+  #   kinds: [brave.search]
+  #   api:
+  #     key_file: ~/.ks/keys/brave-search.key
+  #     per_day: 50
+  #     per_hour: 10
+  #     freshness: pw          # pd | pw | pm | py | YYYY-MM-DDtoYYYY-MM-DD
+  #     count: 20
+  #     timeout_secs: 20
   # medium:
   #   exec: [python3, medium_provider.py]
   #   cwd: ../research

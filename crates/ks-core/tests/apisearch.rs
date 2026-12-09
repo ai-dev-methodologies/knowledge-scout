@@ -1,0 +1,369 @@
+//! API search provider (`brave.search`) against a fake API on 127.0.0.1 (the test-only `allow_http` switch). The real
+//! API is never called: there is no key. Field names follow docs/discover-api-search.md (UNVERIFIED ones are marked there).
+use ks_core::discovery::apisearch::{brave, check_endpoint, status, ApiCtx, ApiSearchProvider, BRAVE_HOST};
+use ks_core::discovery::canonical::{candidate_id, canonical_url};
+use ks_core::discovery::clock::parse_ts;
+use ks_core::discovery::config::{ApiSearchConfig, DiscoveryConfig};
+use ks_core::discovery::provider::{ChannelRef, PollRequest, Provider, Stop};
+use serde_json::json;
+use std::collections::HashSet;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+const KEY: &str = "BSA-secret-key-0123456789";
+
+/// (status, extra header lines, body)
+type Reply = (u16, Vec<(&'static str, String)>, String);
+struct Fake {
+    base: String,
+    /// The raw request heads, in order.
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+fn fake(reply: impl Fn(usize, &str) -> Reply + Send + 'static) -> Fake {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(vec![]));
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let mut buf = vec![];
+            let mut b = [0u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match c.read(&mut b) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&b[..n]),
+                }
+            }
+            let head = String::from_utf8_lossy(&buf).into_owned();
+            let n = {
+                let mut g = log2.lock().unwrap();
+                g.push(head.clone());
+                g.len() - 1
+            };
+            let (status, headers, body) = reply(n, &head);
+            let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+            let _ = write!(c, "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    Fake { base, log }
+}
+
+fn ok_body() -> String {
+    json!({"type": "search", "query": {"original": "agent memory", "more_results_available": true}, "web": {"type": "search", "results": [
+        {"title": "New <strong>agent</strong> memory", "url": "https://blog.example.com/new?utm=1", "description": "About <strong>memory</strong>.", "page_age": "2026-12-01T08:30:00", "age": "1 day ago",
+         "profile": {"name": "Example Blog", "url": "https://blog.example.com", "long_name": "blog.example.com"}, "meta_url": {"hostname": "blog.example.com"}},
+        {"title": "Bare", "url": "https://other.example.org/x"},
+        {"title": "Old", "url": "https://blog.example.com/old/", "description": "", "page_age": "garbage"},
+        {"title": "Not http", "url": "ftp://x.example.org/f"}
+    ]}})
+    .to_string()
+}
+
+static N: AtomicUsize = AtomicUsize::new(0);
+struct Tmp(PathBuf);
+impl Tmp {
+    fn new() -> Tmp {
+        let p = std::env::temp_dir().join(format!("ks-apisearch-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Tmp(p)
+    }
+    fn key(&self, mode: u32) -> PathBuf {
+        let p = self.0.join("brave.key");
+        std::fs::write(&p, format!("{KEY}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        p
+    }
+    fn state(&self) -> PathBuf {
+        self.0.join("api-search-state.json")
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const NOW: &str = "2026-12-09T12:00:00Z";
+
+fn cfg(_t: &Tmp, f: &Fake, key: PathBuf) -> ApiSearchConfig {
+    ApiSearchConfig { key_file: key, endpoint: Some(format!("{}/res/v1/web/search", f.base)), per_day: 100, per_hour: 100, timeout_secs: 5, ..ApiSearchConfig::default() }
+}
+
+fn provider(t: &Tmp, c: ApiSearchConfig, seen: HashSet<String>, now: &str) -> ApiSearchProvider {
+    ApiSearchProvider::new("brave", brave(), c, ApiCtx { state_path: t.state(), allow_http: true, max_bytes: 1 << 20, seen, now: parse_ts(now).unwrap() }).unwrap()
+}
+
+fn req(arg: &str) -> PollRequest {
+    PollRequest { version: 1, op: "poll".into(), channel: ChannelRef { id: "c1".into(), kind: "brave.search".into(), arg: arg.into() }, marker: None, max_pages: 3 }
+}
+
+fn all_text(r: &impl std::fmt::Debug, t: &Tmp, f: &Fake) -> String {
+    format!("{r:?}\n{}\n{}", std::fs::read_to_string(t.state()).unwrap_or_default(), f.log.lock().unwrap().len())
+}
+
+#[test]
+fn results_become_items_and_the_request_follows_the_documented_shape() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let seen: HashSet<String> = [candidate_id(&canonical_url("https://blog.example.com/old").unwrap())].into();
+    let mut p = provider(&t, cfg(&t, &f, t.key(0o600)), seen, NOW);
+    assert!(!p.lists_newest_first(), "a search ranks by relevance");
+    assert_eq!(p.unavailable(), None);
+    let r = p.poll(&req("agent memory site:blog.example.com"));
+    assert!(r.stop.is_none(), "{r:?}");
+    assert_eq!(r.items.len(), 3, "the ftp URL is dropped");
+    let a = &r.items[0];
+    assert_eq!((a.url.as_str(), a.title.as_str()), ("https://blog.example.com/new?utm=1", "New agent memory"));
+    assert_eq!(a.snippet.as_deref(), Some("About memory."));
+    assert_eq!(a.published_at.as_deref(), Some("2026-12-01T08:30:00Z"));
+    assert_eq!(a.publication.as_deref(), Some("Example Blog"));
+    assert_eq!(a.author, None, "the API gives no author: never invented");
+    let b = &r.items[1];
+    assert_eq!((b.snippet.clone(), b.published_at.clone(), b.publication.clone(), b.author.clone()), (None, None, None, None));
+    assert_eq!(r.items[2].published_at, None, "an unparseable date is null, not guessed");
+    let end = r.end.unwrap();
+    assert!(end.reached_marker, "a result seen before marks the incremental stop");
+    assert!(end.marker.is_none(), "no position marker");
+    assert_eq!((end.pages_used, end.status.as_str()), (1, "ok"));
+
+    let log = f.log.lock().unwrap();
+    assert_eq!(log.len(), 1);
+    let head = &log[0];
+    assert!(head.starts_with("GET /res/v1/web/search?"), "{head}");
+    for want in ["q=agent+memory+site%3Ablog.example.com", "count=20", "freshness=pw", "text_decorations=false"] {
+        assert!(head.contains(want) || head.contains(&want.replace('+', "%20")), "{want} in {head}");
+    }
+    assert!(head.to_ascii_lowercase().contains(&format!("x-subscription-token: {}", KEY.to_ascii_lowercase())));
+    assert!(!head.split_once("\r\n").unwrap().0.contains(KEY), "the key is in the header only, never in the URL");
+}
+
+#[test]
+fn a_poll_with_nothing_seen_does_not_reach_the_marker() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let mut p = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW);
+    let end = p.poll(&req("q")).end.unwrap();
+    assert!(!end.reached_marker);
+}
+
+#[test]
+fn caps_persist_across_runs_and_the_hour_window_slides() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let key = t.key(0o600);
+    let mut c = cfg(&t, &f, key);
+    c.per_day = 3;
+    c.per_hour = 2;
+    // two polls in one run, a fresh provider (a new process) for the third
+    let mut p = provider(&t, c.clone(), HashSet::new(), NOW);
+    assert!(p.poll(&req("a")).stop.is_none());
+    assert!(p.poll(&req("b")).stop.is_none());
+    let mut p = provider(&t, c.clone(), HashSet::new(), "2026-12-09T12:10:00Z");
+    let why = p.unavailable().expect("per_hour reached");
+    assert!(why.contains("per_hour") && why.contains("2"), "{why}");
+    assert_eq!(f.log.lock().unwrap().len(), 2, "no request was sent for a capped poll");
+    // polling anyway is refused too (a caller that skips unavailable())
+    let r = p.poll(&req("c"));
+    assert_eq!(r.stop.as_ref().map(|s| s.0), Some(Stop::RateLimited), "{r:?}");
+    assert_eq!(f.log.lock().unwrap().len(), 2);
+    // an hour later the hour window is free, the day has one left
+    let mut p = provider(&t, c.clone(), HashSet::new(), "2026-12-09T13:30:00Z");
+    assert_eq!(p.unavailable(), None);
+    assert!(p.poll(&req("c")).stop.is_none());
+    let mut p = provider(&t, c.clone(), HashSet::new(), "2026-12-09T15:00:00Z");
+    assert!(p.unavailable().unwrap().contains("per_day"));
+    // the next UTC day starts empty
+    let mut p = provider(&t, c, HashSet::new(), "2026-12-10T00:05:00Z");
+    assert_eq!(p.unavailable(), None);
+    let s = status("brave", &p_cfg(&t, &f), &t.state(), parse_ts("2026-12-09T15:00:00Z").unwrap());
+    assert_eq!((s.used_today, s.used_hour), (3, 0));
+}
+
+fn p_cfg(t: &Tmp, f: &Fake) -> ApiSearchConfig {
+    cfg(t, f, t.0.join("brave.key"))
+}
+
+#[test]
+fn a_429_is_rate_limited_with_a_retry_later_and_the_provider_waits() {
+    let t = Tmp::new();
+    let f = fake(|_, _| {
+        (
+            429,
+            vec![("X-RateLimit-Reset", "7, 1419704".into())],
+            json!({"type": "ErrorResponse", "error": {"code": "RATE_LIMITED", "status": 429, "detail": "Request rate limit exceeded for plan"}}).to_string(),
+        )
+    });
+    let key = t.key(0o600);
+    let mut p = provider(&t, cfg(&t, &f, key.clone()), HashSet::new(), NOW);
+    let r = p.poll(&req("q"));
+    let (stop, detail) = r.stop.clone().unwrap();
+    assert_eq!(stop, Stop::RateLimited);
+    assert!(detail.contains("retry later"), "{detail}");
+    assert!(r.items.is_empty());
+    // the same cycle: the provider says it must wait; 5 seconds later it still does, 10 seconds later it does not
+    let why = p.unavailable().expect("waiting");
+    assert!(why.contains("retry later") && why.contains("2026-12-09T12:00:07Z"), "{why}");
+    let mut later = provider(&t, cfg(&t, &f, key.clone()), HashSet::new(), "2026-12-09T12:00:10Z");
+    assert_eq!(later.unavailable(), None);
+    let s = status("brave", &cfg(&t, &f, key), &t.state(), parse_ts(NOW).unwrap());
+    assert!(s.last_status.as_deref().is_some_and(|l| l.starts_with("rate_limited")), "{s:?}");
+    assert_eq!(s.used_today, 1, "a refused request still counts");
+}
+
+#[test]
+fn quota_and_credit_errors_wait_much_longer() {
+    for (code, body) in [(429, json!({"error": {"code": "QUOTA_LIMITED", "status": 429}})), (402, json!({"error": {"code": "CREDIT_EXHAUSTED", "status": 402}}))] {
+        let t = Tmp::new();
+        let b = body.to_string();
+        let f = fake(move |_, _| (code, vec![], b.clone()));
+        let mut p = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW);
+        let r = p.poll(&req("q"));
+        assert_eq!(r.stop.as_ref().map(|s| s.0), Some(Stop::RateLimited), "{r:?}");
+        assert!(r.stop.unwrap().1.contains("retry later"));
+        let mut later = provider(&t, cfg(&t, &f, t.0.join("brave.key")), HashSet::new(), "2026-12-09T13:00:00Z");
+        assert!(later.unavailable().unwrap().contains("retry later"), "an hour later it is still paused");
+    }
+}
+
+#[test]
+fn a_401_or_403_is_blocked_with_a_check_the_key_note() {
+    for code in [401, 403] {
+        let t = Tmp::new();
+        let f = fake(move |_, _| (code, vec![], json!({"error": {"code": "SUBSCRIPTION_TOKEN_INVALID", "detail": format!("bad token {KEY}")}}).to_string()));
+        let mut p = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW);
+        let r = p.poll(&req("q"));
+        let (stop, detail) = r.stop.clone().unwrap();
+        assert_eq!(stop, Stop::Blocked, "{code}");
+        assert!(detail.contains("check the key") && detail.contains(&code.to_string()), "{detail}");
+        assert!(!all_text(&r, &t, &f).contains(KEY), "the key never appears in what is reported or stored");
+    }
+}
+
+#[test]
+fn other_failures_are_failed_and_never_echo_the_key() {
+    let t = Tmp::new();
+    let f = fake(|n, _| match n {
+        0 => (500, vec![], format!("internal error for token {KEY}")),
+        1 => (200, vec![], format!("not json {KEY}")),
+        2 => (302, vec![("Location", "https://evil.example/steal".into())], String::new()),
+        _ => (200, vec![], "x".repeat(2 << 20)),
+    });
+    let mut p = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW);
+    for (i, want) in ["500", "not valid JSON", "redirect", "too large"].iter().enumerate() {
+        let r = p.poll(&req("q"));
+        let (stop, detail) = r.stop.clone().unwrap_or_else(|| panic!("{i}: {r:?}"));
+        assert_eq!(stop, Stop::Failed, "{i} {detail}");
+        assert!(detail.contains(want), "{i}: {detail}");
+        assert!(!all_text(&r, &t, &f).contains(KEY), "{i}: key leaked");
+    }
+    assert_eq!(f.log.lock().unwrap().len(), 4, "the redirect was not followed");
+}
+
+#[test]
+fn a_missing_key_skips_with_a_note_and_sends_nothing() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let mut p = provider(&t, cfg(&t, &f, t.0.join("absent.key")), HashSet::new(), NOW);
+    let why = p.unavailable().unwrap();
+    assert!(why.contains("no key"), "{why}");
+    let r = p.poll(&req("q"));
+    assert!(r.items.is_empty() && r.stop.is_some());
+    assert_eq!(f.log.lock().unwrap().len(), 0);
+    // an empty key file is a missing key
+    std::fs::write(t.0.join("absent.key"), "\n").unwrap();
+    std::fs::set_permissions(t.0.join("absent.key"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(provider(&t, cfg(&t, &f, t.0.join("absent.key")), HashSet::new(), NOW).unavailable().unwrap().contains("no key"));
+    let s = status("brave", &cfg(&t, &f, t.0.join("nope.key")), &t.state(), parse_ts(NOW).unwrap());
+    assert_eq!(s.key, "missing");
+}
+
+#[test]
+fn a_key_file_readable_by_others_is_refused() {
+    for mode in [0o644, 0o640, 0o604, 0o660, 0o700 | 0o007] {
+        let t = Tmp::new();
+        let f = fake(|_, _| (200, vec![], ok_body()));
+        let c = cfg(&t, &f, t.key(mode));
+        let mut p = provider(&t, c.clone(), HashSet::new(), NOW);
+        let why = p.unavailable().unwrap_or_else(|| panic!("mode {mode:o} must be refused"));
+        assert!(why.contains("0600") && why.contains("chmod 600"), "{why}");
+        assert!(!why.contains(KEY));
+        assert!(p.poll(&req("q")).stop.is_some());
+        assert_eq!(f.log.lock().unwrap().len(), 0);
+        assert!(status("brave", &c, &t.state(), parse_ts(NOW).unwrap()).key.starts_with("refused"));
+    }
+    // 0400 is fine (owner only)
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    assert_eq!(provider(&t, cfg(&t, &f, t.key(0o400)), HashSet::new(), NOW).unavailable(), None);
+}
+
+#[test]
+fn the_endpoint_is_https_on_the_api_host_only() {
+    assert!(check_endpoint("https://api.search.brave.com/res/v1/web/search", BRAVE_HOST, false).is_ok());
+    for bad in [
+        "http://api.search.brave.com/res/v1/web/search",
+        "https://evil.example/res/v1/web/search",
+        "https://api.search.brave.com.evil.example/x",
+        "https://user:pw@api.search.brave.com/x",
+        "http://127.0.0.1:9/x",
+        "ftp://api.search.brave.com/x",
+        "not a url",
+    ] {
+        assert!(check_endpoint(bad, BRAVE_HOST, false).is_err(), "{bad}");
+    }
+    assert!(check_endpoint("http://127.0.0.1:9/x", BRAVE_HOST, true).is_ok(), "the test switch lets 127.0.0.1 through");
+    assert!(check_endpoint("http://127.0.0.2:9/x", BRAVE_HOST, true).is_err());
+    assert!(check_endpoint("https://evil.example/x", BRAVE_HOST, true).is_err(), "the switch does not open other hosts");
+    // the provider refuses to be built on a bad endpoint
+    let t = Tmp::new();
+    let mut c = ApiSearchConfig { key_file: t.key(0o600), endpoint: Some("https://evil.example/x".into()), ..ApiSearchConfig::default() };
+    let ctx = || ApiCtx { state_path: t.state(), allow_http: false, max_bytes: 1 << 20, seen: HashSet::new(), now: 0 };
+    assert!(ApiSearchProvider::new("brave", brave(), c.clone(), ctx()).is_err());
+    c.endpoint = Some("http://127.0.0.1:9/x".into());
+    assert!(ApiSearchProvider::new("brave", brave(), c, ctx()).is_err(), "plain http needs allow_http");
+}
+
+#[test]
+fn a_query_the_api_would_refuse_is_failed_before_any_request() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let mut p = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW);
+    for q in ["".to_string(), "x".repeat(601), vec!["w"; 76].join(" ")] {
+        let r = p.poll(&req(&q));
+        assert_eq!(r.stop.map(|s| s.0), Some(Stop::Failed));
+    }
+    assert_eq!(f.log.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn config_block_is_strict_and_validated() {
+    let ok = DiscoveryConfig::parse("providers:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n").unwrap();
+    assert!(ok.providers["brave"].api.is_none());
+    let full = "providers:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    api: {key_file: ~/k, per_day: 5, per_hour: 2, freshness: pm, count: 10, timeout_secs: 9}\n";
+    let c = DiscoveryConfig::parse(full).unwrap();
+    assert_eq!(c.providers["brave"].api.as_ref().unwrap().per_day, 5);
+    let d = ApiSearchConfig::default();
+    assert_eq!((d.key_file.to_str().unwrap(), d.freshness.as_str(), d.count), ("~/.ks/keys/brave-search.key", "pw", 20));
+    for bad in [
+        "api: {tyop: 1}",
+        "api: {count: 0}",
+        "api: {count: 21}",
+        "api: {per_day: 0}",
+        "api: {freshness: yesterday}",
+        "api: {endpoint: 'https://evil.example/x'}",
+        "api: {endpoint: 'http://127.0.0.1:1/x'}",
+    ] {
+        let y = format!("providers:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    {bad}\n");
+        assert!(DiscoveryConfig::parse(&y).is_err(), "{bad}");
+    }
+    assert!(DiscoveryConfig::parse("providers:\n  brave:\n    builtin: brave\n    kinds: [google.search]\n").is_err(), "wrong kind");
+    assert!(DiscoveryConfig::parse("providers:\n  g:\n    builtin: google\n    kinds: [google.search]\n    api: {count: 5}\n").is_err());
+    assert!(DiscoveryConfig::parse("providers:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    api: {freshness: 2026-12-01to2026-12-08}\n").is_ok());
+}
