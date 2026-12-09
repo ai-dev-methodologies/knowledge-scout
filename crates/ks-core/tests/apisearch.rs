@@ -451,3 +451,59 @@ fn no_discovery_yaml_can_move_the_endpoint() {
         assert!(DiscoveryConfig::parse(&y).is_err(), "{collect}{ep}");
     }
 }
+
+/// The state's temporary file, which `save` writes before it renames: a directory there makes every save fail.
+fn state_tmp(t: &Tmp) -> PathBuf {
+    t.0.join("api-search-state.json.tmp")
+}
+
+#[test]
+fn nothing_is_sent_when_the_booking_cannot_be_saved() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let mut p = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW);
+    std::fs::create_dir(state_tmp(&t)).unwrap();
+    let r = p.poll(&req("q"));
+    assert_eq!(f.log.lock().unwrap().len(), 0, "no request without a booking on disk");
+    let (stop, detail) = r.stop.clone().unwrap();
+    assert_eq!(stop, Stop::Blocked, "a state that cannot be written needs a person: {detail}");
+    assert!(detail.contains("no request sent"), "{detail}");
+    assert_eq!(r.end.as_ref().map(|e| (e.status.as_str(), e.pages_used)), Some(("not_sent", 0)), "a skip, not a poll: {r:?}");
+}
+
+#[test]
+fn a_quota_pause_survives_a_state_that_cannot_be_written_after_the_send() {
+    let t = Tmp::new();
+    let tmp = state_tmp(&t);
+    let f = fake(move |_, _| {
+        // the disk fills up while the request is out
+        std::fs::create_dir(&tmp).unwrap();
+        (429, vec![], json!({"error": {"code": "QUOTA_LIMITED", "status": 429}}).to_string())
+    });
+    let key = t.key(0o600);
+    let r = provider(&t, cfg(&t, &f, key.clone()), HashSet::new(), NOW).poll(&req("q"));
+    let (stop, detail) = r.stop.unwrap();
+    assert_eq!(stop, Stop::RateLimited);
+    assert!(detail.contains("cannot be saved"), "the lost note is reported: {detail}");
+    std::fs::remove_dir(state_tmp(&t)).unwrap();
+    // the disk is fine again an hour later: still paused, nothing sent
+    let mut later = provider(&t, cfg(&t, &f, key), HashSet::new(), "2026-12-09T13:00:00Z");
+    assert!(later.unavailable().is_some_and(|w| w.contains("not recorded")), "fail closed");
+    assert!(later.poll(&req("q")).stop.is_some());
+    assert_eq!(f.log.lock().unwrap().len(), 1, "requests sent");
+}
+
+#[test]
+fn the_state_is_written_owner_only_and_never_through_a_symlink() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let victim = t.0.join("victim.txt");
+    std::fs::write(&victim, "keep me").unwrap();
+    std::os::unix::fs::symlink(&victim, state_tmp(&t)).unwrap();
+    let r = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW).poll(&req("q"));
+    assert!(r.stop.is_none(), "{r:?}");
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+    let md = std::fs::symlink_metadata(t.state()).unwrap();
+    assert!(md.is_file());
+    assert_eq!(md.permissions().mode() & 0o777, 0o600);
+}

@@ -696,8 +696,11 @@ fn a_key_file_others_can_read_is_skipped_and_never_used() {
     let (base, hits) = fake_api(200, api_results());
     let d = api_setup(&t, &base, Some(0o644));
     let o = ks(&d, &["poll"], NOW);
-    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(o.status.code(), Some(3), "a refused key needs a person: {}", err(&o));
+    let v = json_out(&o);
+    assert_eq!(v["stopped"][0]["status"], "blocked", "{v}");
     assert!(out(&o).contains("must be 0600"), "{}", out(&o));
+    assert!(rows(&d.join("polls.jsonl")).is_empty(), "nothing was sent: no poll");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     let p = ks(&d, &["providers"], NOW);
     assert!(out(&p).contains("refused"));
@@ -828,4 +831,33 @@ fn a_production_config_cannot_send_the_key_to_a_local_port() {
     assert!(!o.status.success(), "{}", out(&o));
     assert!(err(&o).contains("endpoint"), "{}", err(&o));
     assert_eq!(hits.load(Ordering::SeqCst), 0, "no request");
+}
+
+#[test]
+fn a_state_that_cannot_be_read_or_written_stops_brave_for_a_person_and_penalises_no_channel() {
+    // damaged
+    let t = Tmp::new();
+    let (base, hits) = fake_api(200, api_results());
+    let d = api_setup(&t, &base, Some(0o600));
+    fs::write(d.join("api-search-state.json"), "{not json").unwrap();
+    let o = ks(&d, &["poll"], NOW);
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    let v = json_out(&o);
+    assert_eq!(v["stopped"][0]["status"], "blocked", "{v}");
+    assert!(v["stopped"][0]["detail"].as_str().unwrap().contains("damaged"), "{v}");
+    assert!(rows(&d.join("polls.jsonl")).is_empty());
+    let pv = json_out(&ks(&d, &["providers"], NOW));
+    assert!(pv["providers"][0]["unavailable"].as_str().is_some_and(|u| u.contains("damaged")), "{pv}");
+    // cannot be written: the booking fails
+    let t2 = Tmp::new();
+    let d2 = api_setup(&t2, &base, Some(0o600));
+    fs::create_dir(d2.join("api-search-state.json.tmp")).unwrap();
+    let o = ks(&d2, &["poll"], NOW);
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    let v = json_out(&o);
+    assert!(v["stopped"][0]["detail"].as_str().unwrap().contains("no request sent"), "{v}");
+    assert!(v["polled"].as_array().unwrap().is_empty(), "{v}");
+    assert!(rows(&d2.join("polls.jsonl")).is_empty(), "nothing was sent: the channel is not penalised");
+    assert!(rows(&d2.join("channels.jsonl")).iter().all(|c| c["polls"] == 0));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
 }

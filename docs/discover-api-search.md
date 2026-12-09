@@ -43,7 +43,7 @@ What the client uses:
    chmod 600 ~/.ks/keys/brave-search.key
    ```
 
-   A key file with any group or other permission is **refused**: the provider is skipped with a note until you `chmod 600` it. The key is never printed, logged, or stored anywhere else.
+   A key file with any group or other permission is **refused**. The provider sends nothing and is reported `blocked` (`ks discover poll` exits 3) until you `chmod 600` it. The key is never printed, logged, or stored anywhere else.
 3. Add the provider to `discovery.yaml` and a channel of kind `brave.search` (the channel arg is the query, with the usual operators such as `site:medium.com`):
 
    ```yaml
@@ -65,21 +65,24 @@ What the client uses:
 
 ## The caps
 
-`per_day` (UTC calendar day) and `per_hour` (rolling) count every request ks sent, answered or not, and persist in `D/api-search-state.json`, so they hold across runs and processes. The request is booked on disk before it is sent; if the state cannot be written, nothing is sent. The booking carries the time the request is sent. That time is read under the directory lock, just before sending, and not when the run started, so slow providers earlier in the cycle or a wait for the lock do not make the hour or the day look emptier than it is. A booking dated after the current time (the clock stepped back, or a `--now` replay at an earlier time) counts for both the rolling hour and today. A clock that goes back can therefore keep the provider capped for longer, but it never lets more requests out, and the cap note then says `N booked after …: did the clock step back?`. When a cap is reached the provider's channels are skipped with a note (`skipped: … per_day cap reached`), not failed, and the next day or hour continues. Set the caps below your plan's limits. The plan's own monthly quota is the API's to enforce: ks only reacts to its `429`/`402` answer.
+`per_day` (UTC calendar day) and `per_hour` (rolling) count every request ks sent, answered or not, and persist in `D/api-search-state.json`, so they hold across runs and processes. The request is booked on disk before it is sent; if the state cannot be written, nothing is sent. The booking carries the time the request is sent. That time is read under the directory lock, just before sending, and not when the run started, so slow providers earlier in the cycle or a wait for the lock do not make the hour or the day look emptier than it is. A booking dated after the current time (the clock stepped back, or a `--now` replay at an earlier time) counts for both the rolling hour and today. A clock that goes back can therefore keep the provider capped for longer, but it never lets more requests out, and the cap note then says `N booked after …: did the clock step back?`. When a cap is reached the provider's channels are skipped with a note (`skipped: … per_day cap reached`), not failed, and the next day or hour continues. The state is written owner-only (0600), never through a symlink, and synced before it replaces the old file. A request stays *unsettled* in the state until its outcome is recorded. If the outcome is lost (the state could not be written, or ks was killed mid-request), the provider fails closed: it waits 12 h, as after a quota answer, and the note says `was not recorded`. If you know the request ended harmlessly (for example, you interrupted ks), remove the `unsettled` line of that provider in `api-search-state.json`. Do not delete the file: that also resets the caps. `ks discover providers` shows in `unavailable` what a poll would skip with now. Set the caps below your plan's limits. The plan's own monthly quota is the API's to enforce: ks only reacts to its `429`/`402` answer.
 
 ## What happens on each outcome
 
 | Outcome | Result |
 |---|---|
 | No key file, or empty | poll skipped, note `no key: <path> does not exist`; no request; not a failure |
-| Key file mode not 0600 | skipped, note says `chmod 600`; the key is not read into a request |
+| Key file mode not 0600 | skipped and reported `blocked` (exit 3), note says `chmod 600`; the key is not read into a request |
+| `api-search-state.json` damaged or unreadable | skipped and reported `blocked` (exit 3), note says `damaged`; no request |
+| the booking cannot be written | no request; reported `blocked` (exit 3), note says `no request sent` |
+| the outcome cannot be written after a request | the poll reports `this outcome cannot be saved`; the booking stays unsettled, and later runs wait 12 h as after a quota answer |
 | Cap reached | skipped with the cap named |
 | `429` `RATE_LIMITED` | `rate_limited`, `retry later`; the provider pauses for the `X-RateLimit-Reset` seconds (1 s – 1 h) |
 | `429` `QUOTA_LIMITED`, `402` | `rate_limited`, `retry later`; paused 12 h per check |
 | `401`, `403` | `blocked`: "check the key"; `ks discover poll` exits 3 |
 | redirect, bad JSON, too large, `5xx`, timeout | `failed` |
 
-A skip is not a poll: it writes no `polls.jsonl` row, so the channel's statistics are untouched. A skip also costs other providers nothing. The cycle asks every provider whether it can poll before it plans. The channels of a provider that cannot poll (no key, a cap, a pause) take no pages from the day's budget and no `--max-channels` slot, so the other providers' channels are planned as if they were not there. The same holds for a provider that reaches its cap or stops during the run: its remaining channels hand their pages to the next channel that fits. `ks discover plan` shows such channels with `skipped: <why>`.
+A skip is not a poll: it writes no `polls.jsonl` row, so the channel's statistics are untouched. This covers every case where nothing was sent, including those reported `blocked`. A skip also costs other providers nothing. The cycle asks every provider whether it can poll before it plans. The channels of a provider that cannot poll (no key, a cap, a pause) take no pages from the day's budget and no `--max-channels` slot, so the other providers' channels are planned as if they were not there. The same holds for a provider that reaches its cap or stops during the run: its remaining channels hand their pages to the next channel that fits. `ks discover plan` shows such channels with `skipped: <why>`.
 
 ## What is sent
 

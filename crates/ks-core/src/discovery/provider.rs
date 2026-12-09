@@ -84,10 +84,60 @@ pub struct PollResult {
     pub stop: Option<(Stop, String)>,
 }
 
+/// The `poll_end` status of a poll that sent nothing (`PollResult::not_sent`). Only built-in providers produce it: from
+/// an external provider it is an unknown status, a protocol error.
+pub const NOT_SENT: &str = "not_sent";
+
+/// Why a provider cannot poll now. Reads as its note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skip {
+    pub note: String,
+    /// A person has to act (a refused key, a state file that cannot be read or written): the cycle reports the
+    /// provider as `blocked`, so `ks discover poll` exits 3. Otherwise the skip is quiet (no key yet, a cap, a pause).
+    pub needs_person: bool,
+}
+
+impl Skip {
+    pub fn quiet(note: impl Into<String>) -> Skip {
+        Skip { note: note.into(), needs_person: false }
+    }
+    pub fn person(note: impl Into<String>) -> Skip {
+        Skip { note: note.into(), needs_person: true }
+    }
+}
+
+impl std::ops::Deref for Skip {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.note
+    }
+}
+
+impl std::fmt::Display for Skip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.note)
+    }
+}
+
+impl PollResult {
+    /// A poll that sent nothing and loaded no page. The cycle treats it as a skip: no poll row, the channel's
+    /// statistics untouched, the reserved pages handed on. It stops the provider for the cycle, and with
+    /// `needs_person` reports it `blocked`.
+    pub fn not_sent(skip: Skip) -> PollResult {
+        let stop = if skip.needs_person { Stop::Blocked } else { Stop::RateLimited };
+        PollResult { items: vec![], end: Some(PollEnd { pages_used: 0, marker: None, reached_marker: false, status: NOT_SENT.into(), detail: None }), stop: Some((stop, skip.note)) }
+    }
+
+    pub fn is_not_sent(&self) -> bool {
+        self.items.is_empty() && self.end.as_ref().is_some_and(|e| e.status == NOT_SENT)
+    }
+}
+
 pub trait Provider {
     /// Why this provider cannot be polled right now (no key, a query cap reached, a pause after a rate limit): the
-    /// cycle skips its channels with this note, which is not a failure and stops nothing. `None`: go ahead.
-    fn unavailable(&mut self) -> Option<String> {
+    /// cycle skips its channels with this note; it takes no budget and penalises no channel. A quiet skip stops
+    /// nothing; one that `needs_person` is reported as a `blocked` stop. `None`: go ahead.
+    fn unavailable(&mut self) -> Option<Skip> {
         None
     }
     fn poll(&mut self, req: &PollRequest) -> PollResult;

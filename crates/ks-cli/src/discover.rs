@@ -194,7 +194,7 @@ fn plan(d: &DirArg) -> Result<ExitCode> {
     let mut unavailable = std::collections::BTreeMap::new();
     for (name, p) in st.config.providers.iter().filter(|(_, p)| p.builtin.as_deref() == Some("brave")) {
         if let Some(why) = apisearch::unavailable_at(name, &p.api.clone().unwrap_or_default(), &d.dir().api_search_state(), now) {
-            unavailable.extend(p.kinds.iter().map(|k| (k.clone(), why.clone())));
+            unavailable.extend(p.kinds.iter().map(|k| (k.clone(), why.note.clone())));
         }
     }
     let mut v = serde_json::to_value(schedule::plan_available(&st, now, &kinds, &unavailable))?;

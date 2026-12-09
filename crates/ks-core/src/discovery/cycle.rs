@@ -8,7 +8,7 @@ use super::calibrate;
 use super::clock::{format_ts, Ts};
 use super::digest::queue_effect;
 use super::novelty::Novelty;
-use super::provider::{ChannelRef, PollRequest, Provider, Stop};
+use super::provider::{ChannelRef, PollRequest, Provider, Skip, Stop};
 use super::schedule::{self, after_poll, plan_available, truncate_at_marker, PollOutcome};
 use super::select::{select, Incoming};
 use super::store::{append_jsonl, latest_by_id, Band, By, CalibrationRow, ChannelRow, Decision, DecisionRow, Dir, FetchKind, Lock, PollRow, QueueRow, QueueState, State};
@@ -32,12 +32,12 @@ impl ProviderSet {
         self.entries.iter().flat_map(|e| e.1.iter().cloned()).collect()
     }
 
-    /// The kinds whose provider cannot poll now (`Provider::unavailable`), with why.
-    pub fn unavailable_kinds(&mut self) -> BTreeMap<String, String> {
+    /// The kinds whose provider cannot poll now (`Provider::unavailable`), with the provider and why.
+    pub fn unavailable_kinds(&mut self) -> BTreeMap<String, (String, Skip)> {
         let mut out = BTreeMap::new();
-        for (_, kinds, p) in &mut self.entries {
+        for (name, kinds, p) in &mut self.entries {
             if let Some(why) = p.unavailable() {
-                out.extend(kinds.iter().map(|k| (k.clone(), why.clone())));
+                out.extend(kinds.iter().map(|k| (k.clone(), (name.clone(), why.clone()))));
             }
         }
         out
@@ -125,6 +125,14 @@ pub struct PollReport {
 }
 
 impl PollReport {
+    /// A skipped channel: noted, and a skip that needs a person stops the provider as `blocked` (once per provider).
+    fn skip(&mut self, provider: &str, channel: &str, why: &Skip) {
+        self.not_polled.push((channel.to_string(), format!("skipped: {why}")));
+        if why.needs_person && !self.stopped.iter().any(|s| s.provider == provider) {
+            self.stopped.push(Stopped { provider: provider.to_string(), channel: channel.to_string(), status: Stop::Blocked.as_str().into(), detail: why.note.clone() });
+        }
+    }
+
     /// A provider needs a person (blocked or signed out).
     pub fn needs_human(&self) -> bool {
         self.stopped.iter().any(|s| s.status == Stop::Blocked.as_str())
@@ -181,7 +189,7 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
     let cfg = st.config.scheduler.clone();
     // a provider that cannot poll (no key, a cap, a pause) is asked first: its channels take no pages and no slots
     let unavailable = providers.unavailable_kinds();
-    let p = plan_available(&st, now, &providers.kinds(), &unavailable);
+    let p = plan_available(&st, now, &providers.kinds(), &unavailable.iter().map(|(k, (_, why))| (k.clone(), why.note.clone())).collect());
     let mut left = p.budget.remaining;
     // the plan's choice, made again as the run goes: pages are reserved only for channels that are really polled, so
     // a channel skipped or stopped mid-run hands its pages to the next channel that fits (as the plan would have)
@@ -191,8 +199,8 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
     let mut incoming: Vec<Incoming> = vec![];
     let mut pending: Vec<Pending> = vec![];
     for e in &p.entries {
-        if let Some(why) = unavailable.get(&e.kind) {
-            report.not_polled.push((e.channel.clone(), format!("skipped: {why}")));
+        if let Some((name, why)) = unavailable.get(&e.kind) {
+            report.skip(name, &e.channel, why);
             continue;
         }
         if e.pages > reserve || taken >= max_channels.unwrap_or(usize::MAX) {
@@ -206,7 +214,10 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
             continue;
         }
         if let Some(why) = provider.unavailable() {
-            report.not_polled.push((ch.id.clone(), format!("skipped: {why}")));
+            if why.needs_person {
+                stopped.insert(name.clone());
+            }
+            report.skip(&name, &ch.id, &why);
             continue;
         }
         reserve -= e.pages;
@@ -218,6 +229,15 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
         }
         let req = PollRequest { version: 1, op: "poll".into(), channel: ChannelRef { id: ch.id.clone(), kind: ch.kind.clone(), arg: ch.arg.clone() }, marker: ch.marker.clone(), max_pages };
         let res = provider.poll(&req);
+        if res.is_not_sent() {
+            // nothing was sent: a skip, not a poll; the pages and the slot go to the next channel
+            let (s, note) = res.stop.unwrap_or((Stop::RateLimited, "not sent".into()));
+            stopped.insert(name.clone());
+            report.skip(&name, &ch.id, &Skip { note: format!("{name}: {note}"), needs_person: s == Stop::Blocked });
+            reserve += e.pages;
+            taken -= 1;
+            continue;
+        }
         let newest_first = provider.lists_newest_first();
         // a provider that stopped without a poll_end but listed items did load pages: count the most it may have
         let pages_used = res.end.as_ref().map_or(if res.items.is_empty() { 0 } else { max_pages }, |e| e.pages_used);

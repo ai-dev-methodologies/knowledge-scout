@@ -12,7 +12,7 @@
 //! module is scrubbed of the key.
 use super::clock::{format_ts, parse_ts, Ts, DAY, HOUR};
 use super::config::ApiSearchConfig;
-use super::provider::{PollEnd, PollItem, PollRequest, PollResult, Provider, Stop};
+use super::provider::{PollEnd, PollItem, PollRequest, PollResult, Provider, Skip, Stop};
 use crate::fetch::addr::GuardedResolver;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -238,6 +238,11 @@ pub struct Entry {
     /// No request before this time (a rate limit or quota answer).
     #[serde(default)]
     pub retry_after: Option<Ts>,
+    /// The booking time of a request whose outcome is not recorded yet. Set with the booking, cleared with the outcome.
+    /// Still set later means the outcome was lost (the state could not be written, or ks was killed mid-request), and
+    /// the provider waits as after a quota answer (fail closed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsettled: Option<Ts>,
 }
 
 impl StateFile {
@@ -249,15 +254,29 @@ impl StateFile {
         }
     }
 
+    /// Write through a new temporary file (mode 0600, never through a symlink), synced before it replaces the state.
+    /// The caller holds the directory lock, so a temporary file left over is a killed writer's and is removed.
     fn save(&self, path: &Path) -> Result<(), String> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let err = |e: std::io::Error| format!("{}: {e}", path.display());
         let tmp = path.with_extension("json.tmp");
+        match std::fs::remove_file(&tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
+            _ => {}
+        }
         let s = serde_json::to_string_pretty(self).expect("state serializes");
-        std::fs::write(&tmp, s).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp).map_err(err)?;
+        f.write_all(s.as_bytes()).and_then(|_| f.sync_all()).map_err(err)?;
+        std::fs::rename(&tmp, path).map_err(err)?;
+        // the rename survives a power loss once the directory is synced
+        if let Some(d) = path.parent() {
+            std::fs::File::open(d).and_then(|d| d.sync_all()).map_err(err)?;
+        }
+        Ok(())
     }
 }
 
-/// A booking dated after `now` means the clock stepped back (or a replay runs at an earlier time): it counts for the
-/// hour and for today, so a clock that goes back never frees a cap.
 impl Entry {
     pub fn used_today(&self, now: Ts) -> u32 {
         self.requests.iter().filter(|t| t.div_euclid(DAY) == now.div_euclid(DAY) || **t > now).count() as u32
@@ -329,23 +348,19 @@ impl ApiSearchProvider {
         Ok(ApiSearchProvider { name: name.to_string(), adapter, cfg, ctx, endpoint, agent })
     }
 
-    /// `Err`: why no request may be sent now, as the stop a poll would report.
-    fn gate(&self) -> Result<String, (Stop, String)> {
-        gate_at(&self.name, &self.cfg, &self.ctx.state_path, (self.ctx.clock)())
-    }
-
     fn stop(stop: Stop, detail: String) -> PollResult {
         PollResult { items: vec![], end: None, stop: Some((stop, detail)) }
     }
 
-    /// Remember how a request ended. A state that cannot be written only loses the note.
-    fn record(&self, status: String, retry_after: Option<Ts>) {
-        let Ok(mut st) = StateFile::load(&self.ctx.state_path) else { return };
+    /// Remember how the booked request ended, in the state read for its booking (the lock is held), and settle it.
+    /// `Err`: the note could not be saved; the booking stays unsettled on disk, so the provider waits (fail closed).
+    fn record(&self, st: &mut StateFile, status: String, retry_after: Option<Ts>) -> Result<(), String> {
         let e = st.providers.entry(self.name.clone()).or_default();
         e.last_at = Some(format_ts((self.ctx.clock)()));
         e.last_status = Some(short(&status));
         e.retry_after = retry_after;
-        let _ = st.save(&self.ctx.state_path);
+        e.unsettled = None;
+        st.save(&self.ctx.state_path)
     }
 
     /// Send one request; `Ok` is the parsed 2xx body.
@@ -377,13 +392,24 @@ impl ApiSearchProvider {
     }
 }
 
-/// The key, or why provider `name` may not send a request at `now` (as the stop a poll would report).
-fn gate_at(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> Result<String, (Stop, String)> {
-    let key = load_key(&cfg.key_file).map_err(|e| (Stop::Blocked, e.note().to_string()))?;
-    let state = StateFile::load(state_path).map_err(|m| (Stop::Failed, m))?;
+/// The key and the state, or why provider `name` may not send a request at `now`. A missing key, a cap or a pause is a
+/// quiet skip; a refused key or a state that cannot be read needs a person.
+fn gate_at(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> Result<(String, StateFile), Skip> {
+    let key = load_key(&cfg.key_file).map_err(|e| match e {
+        KeyIssue::Missing(m) => Skip::quiet(m),
+        KeyIssue::Refused(m) => Skip::person(m),
+    })?;
+    let state = StateFile::load(state_path).map_err(Skip::person)?;
     let e = state.providers.get(name).cloned().unwrap_or_default();
+    if let Some(t) = e.unsettled.filter(|t| t + QUOTA_PAUSE > now) {
+        return Err(Skip::quiet(format!(
+            "retry later: the outcome of the request sent at {} was not recorded (the state could not be written, or ks was stopped mid-request); paused until {} as after a quota answer",
+            format_ts(t),
+            format_ts(t + QUOTA_PAUSE)
+        )));
+    }
     if let Some(t) = e.retry_after.filter(|t| *t > now) {
-        return Err((Stop::RateLimited, format!("retry later: paused until {} ({})", format_ts(t), e.last_status.as_deref().unwrap_or("rate limited"))));
+        return Err(Skip::quiet(format!("retry later: paused until {} ({})", format_ts(t), e.last_status.as_deref().unwrap_or("rate limited"))));
     }
     let (h, d) = (e.used_hour(now), e.used_today(now));
     let ahead = match e.ahead(now) {
@@ -391,18 +417,18 @@ fn gate_at(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> Res
         n => format!("; {n} booked after {}: did the clock step back?", format_ts(now)),
     };
     if h >= cfg.per_hour {
-        return Err((Stop::RateLimited, format!("retry later: per_hour cap reached ({h} of {} queries in the last hour{ahead})", cfg.per_hour)));
+        return Err(Skip::quiet(format!("retry later: per_hour cap reached ({h} of {} queries in the last hour{ahead})", cfg.per_hour)));
     }
     if d >= cfg.per_day {
-        return Err((Stop::RateLimited, format!("retry later: per_day cap reached ({d} of {} queries today, UTC{ahead})", cfg.per_day)));
+        return Err(Skip::quiet(format!("retry later: per_day cap reached ({d} of {} queries today, UTC{ahead})", cfg.per_day)));
     }
-    Ok(key)
+    Ok((key, state))
 }
 
 /// Why provider `name` would skip a poll at `now` (what `Provider::unavailable` says), without building it: for the
-/// dry run `ks discover plan`.
-pub fn unavailable_at(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> Option<String> {
-    gate_at(name, cfg, state_path, now).err().map(|(_, m)| format!("{name}: {m}"))
+/// dry run `ks discover plan` and `ks discover providers`.
+pub fn unavailable_at(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> Option<Skip> {
+    gate_at(name, cfg, state_path, now).err().map(|s| Skip { note: format!("{name}: {}", s.note), ..s })
 }
 
 fn check_query(q: &str) -> Result<(), String> {
@@ -420,16 +446,16 @@ impl Provider for ApiSearchProvider {
         false
     }
 
-    fn unavailable(&mut self) -> Option<String> {
-        self.gate().err().map(|(_, m)| format!("{}: {m}", self.name))
+    fn unavailable(&mut self) -> Option<Skip> {
+        unavailable_at(&self.name, &self.cfg, &self.ctx.state_path, (self.ctx.clock)())
     }
 
     fn poll(&mut self, req: &PollRequest) -> PollResult {
         // checked and booked at the time of sending; the caller holds the directory lock, so no other run books in between
         let now = (self.ctx.clock)();
-        let key = match gate_at(&self.name, &self.cfg, &self.ctx.state_path, now) {
+        let (key, mut st) = match gate_at(&self.name, &self.cfg, &self.ctx.state_path, now) {
             Ok(k) => k,
-            Err((s, m)) => return Self::stop(s, m),
+            Err(s) => return PollResult::not_sent(s),
         };
         let scrub = |s: String| short(&s.replace(&key, "[key]"));
         let query = req.channel.arg.trim();
@@ -437,43 +463,45 @@ impl Provider for ApiSearchProvider {
             return Self::stop(Stop::Failed, m);
         }
         // the booking is on disk before the request is sent: a request the next run does not know about would let it
-        // exceed the caps. A state that cannot be saved means no request.
-        let booked = StateFile::load(&self.ctx.state_path).and_then(|mut st| {
-            let e = st.providers.entry(self.name.clone()).or_default();
-            e.requests.retain(|t| *t > now - 2 * DAY);
-            e.requests.push(now);
-            st.save(&self.ctx.state_path)
-        });
-        if let Err(m) = booked {
-            return Self::stop(Stop::Failed, format!("no request sent: the query count cannot be saved ({m})"));
+        // exceed the caps. A state that cannot be saved means no request, and a person has to look.
+        let e = st.providers.entry(self.name.clone()).or_default();
+        e.requests.retain(|t| *t > now - 2 * DAY);
+        e.requests.push(now);
+        e.unsettled = Some(now);
+        if let Err(m) = st.save(&self.ctx.state_path) {
+            return PollResult::not_sent(Skip::person(format!("no request sent: the query count cannot be saved ({m})")));
         }
+        // the outcome is recorded with the request settled; a note that cannot be saved is said, and the booking stays
+        // unsettled on disk, so the next run waits
+        let lost = |r: Result<(), String>| r.err().map(|m| format!(" (this outcome cannot be saved: {m}; the next runs wait as after a quota answer)")).unwrap_or_default();
         match self.send(&key, query) {
             Ok(body) => match self.adapter.items(&body) {
                 Some(items) => {
-                    self.record(format!("ok ({} items)", items.len()), None);
+                    let note = lost(self.record(&mut st, format!("ok ({} items)", items.len()), None));
                     let reached = items.iter().any(|i| super::canonical::canonical_url(&i.url).is_some_and(|c| self.ctx.seen.contains(&super::canonical::candidate_id(&c))));
                     // no position marker: results come by relevance, and a new one may rank below last time's top result
-                    PollResult { end: Some(PollEnd { pages_used: 1, marker: None, reached_marker: reached, status: "ok".into(), detail: None }), stop: None, items }
+                    let detail = Some(note.trim().to_string()).filter(|d| !d.is_empty());
+                    PollResult { end: Some(PollEnd { pages_used: 1, marker: None, reached_marker: reached, status: "ok".into(), detail }), stop: None, items }
                 }
                 None => {
-                    self.record("failed: unexpected response shape".into(), None);
-                    Self::stop(Stop::Failed, "unexpected response shape (UNVERIFIED field names changed?)".into())
+                    let note = lost(self.record(&mut st, "failed: unexpected response shape".into(), None));
+                    Self::stop(Stop::Failed, format!("unexpected response shape (UNVERIFIED field names changed?){note}"))
                 }
             },
             Err(Failure::RetryLater { secs, note }) => {
                 let detail = scrub(format!("retry later: {note}"));
-                self.record(format!("rate_limited: {detail}"), Some((self.ctx.clock)() + secs));
-                Self::stop(Stop::RateLimited, detail)
+                let lost = lost(self.record(&mut st, format!("rate_limited: {detail}"), Some((self.ctx.clock)() + secs)));
+                Self::stop(Stop::RateLimited, format!("{detail}{lost}"))
             }
             Err(Failure::Blocked(note)) => {
                 let detail = scrub(note);
-                self.record(format!("blocked: {detail}"), None);
-                Self::stop(Stop::Blocked, detail)
+                let lost = lost(self.record(&mut st, format!("blocked: {detail}"), None));
+                Self::stop(Stop::Blocked, format!("{detail}{lost}"))
             }
             Err(Failure::Failed(note)) => {
                 let detail = scrub(note);
-                self.record(format!("failed: {detail}"), None);
-                Self::stop(Stop::Failed, detail)
+                let lost = lost(self.record(&mut st, format!("failed: {detail}"), None));
+                Self::stop(Stop::Failed, format!("{detail}{lost}"))
             }
         }
     }
@@ -496,6 +524,8 @@ pub struct ProviderStatus {
     pub last_status: Option<String>,
     pub last_at: Option<String>,
     pub retry_after: Option<String>,
+    /// What a poll would skip with now (`None`: it would send), e.g. a damaged state file.
+    pub unavailable: Option<String>,
 }
 
 pub fn status(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> ProviderStatus {
@@ -518,5 +548,6 @@ pub fn status(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> 
         last_status: e.last_status,
         last_at: e.last_at,
         retry_after: e.retry_after.filter(|t| *t > now).map(format_ts),
+        unavailable: unavailable_at(name, cfg, state_path, now).map(|s| s.note),
     }
 }
