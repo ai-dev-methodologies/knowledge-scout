@@ -252,13 +252,30 @@ impl StateFile {
     }
 }
 
+/// A booking dated after `now` means the clock stepped back (or a replay runs at an earlier time): it counts for the
+/// hour and for today, so a clock that goes back never frees a cap.
 impl Entry {
     pub fn used_today(&self, now: Ts) -> u32 {
-        self.requests.iter().filter(|t| t.div_euclid(DAY) == now.div_euclid(DAY) && **t <= now).count() as u32
+        self.requests.iter().filter(|t| t.div_euclid(DAY) == now.div_euclid(DAY) || **t > now).count() as u32
     }
     pub fn used_hour(&self, now: Ts) -> u32 {
-        self.requests.iter().filter(|t| **t > now - HOUR && **t <= now).count() as u32
+        self.requests.iter().filter(|t| **t > now - HOUR).count() as u32
     }
+    /// Bookings dated after `now`.
+    pub fn ahead(&self, now: Ts) -> usize {
+        self.requests.iter().filter(|t| **t > now).count()
+    }
+}
+
+/// The time source: the system clock, read whenever a time is needed, or a fixed time (replays, tests).
+pub type Clock = std::sync::Arc<dyn Fn() -> Ts + Send + Sync>;
+
+pub fn system_clock() -> Clock {
+    std::sync::Arc::new(super::clock::system_now)
+}
+
+pub fn fixed_clock(t: Ts) -> Clock {
+    std::sync::Arc::new(move || t)
 }
 
 /// What the provider needs from its surroundings.
@@ -270,7 +287,9 @@ pub struct ApiCtx {
     pub max_bytes: u64,
     /// Candidate ids already known: a result among them means the list reached what an earlier poll saw.
     pub seen: HashSet<String>,
-    pub now: Ts,
+    /// Read when a request is checked against the caps and booked, and when its outcome is recorded, so a booking
+    /// carries the time it was sent, not the time the run started.
+    pub clock: Clock,
 }
 
 pub struct ApiSearchProvider {
@@ -307,7 +326,7 @@ impl ApiSearchProvider {
 
     /// `Err`: why no request may be sent now, as the stop a poll would report.
     fn gate(&self) -> Result<String, (Stop, String)> {
-        gate_at(&self.name, &self.cfg, &self.ctx.state_path, self.ctx.now)
+        gate_at(&self.name, &self.cfg, &self.ctx.state_path, (self.ctx.clock)())
     }
 
     fn stop(stop: Stop, detail: String) -> PollResult {
@@ -318,7 +337,7 @@ impl ApiSearchProvider {
     fn record(&self, status: String, retry_after: Option<Ts>) {
         let Ok(mut st) = StateFile::load(&self.ctx.state_path) else { return };
         let e = st.providers.entry(self.name.clone()).or_default();
-        e.last_at = Some(format_ts(self.ctx.now));
+        e.last_at = Some(format_ts((self.ctx.clock)()));
         e.last_status = Some(short(&status));
         e.retry_after = retry_after;
         let _ = st.save(&self.ctx.state_path);
@@ -362,11 +381,15 @@ fn gate_at(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> Res
         return Err((Stop::RateLimited, format!("retry later: paused until {} ({})", format_ts(t), e.last_status.as_deref().unwrap_or("rate limited"))));
     }
     let (h, d) = (e.used_hour(now), e.used_today(now));
+    let ahead = match e.ahead(now) {
+        0 => String::new(),
+        n => format!("; {n} booked after {}: did the clock step back?", format_ts(now)),
+    };
     if h >= cfg.per_hour {
-        return Err((Stop::RateLimited, format!("retry later: per_hour cap reached ({h} of {} queries in the last hour)", cfg.per_hour)));
+        return Err((Stop::RateLimited, format!("retry later: per_hour cap reached ({h} of {} queries in the last hour{ahead})", cfg.per_hour)));
     }
     if d >= cfg.per_day {
-        return Err((Stop::RateLimited, format!("retry later: per_day cap reached ({d} of {} queries today, UTC)", cfg.per_day)));
+        return Err((Stop::RateLimited, format!("retry later: per_day cap reached ({d} of {} queries today, UTC{ahead})", cfg.per_day)));
     }
     Ok(key)
 }
@@ -397,7 +420,9 @@ impl Provider for ApiSearchProvider {
     }
 
     fn poll(&mut self, req: &PollRequest) -> PollResult {
-        let key = match self.gate() {
+        // checked and booked at the time of sending; the caller holds the directory lock, so no other run books in between
+        let now = (self.ctx.clock)();
+        let key = match gate_at(&self.name, &self.cfg, &self.ctx.state_path, now) {
             Ok(k) => k,
             Err((s, m)) => return Self::stop(s, m),
         };
@@ -410,8 +435,8 @@ impl Provider for ApiSearchProvider {
         // exceed the caps. A state that cannot be saved means no request.
         let booked = StateFile::load(&self.ctx.state_path).and_then(|mut st| {
             let e = st.providers.entry(self.name.clone()).or_default();
-            e.requests.retain(|t| *t > self.ctx.now - 2 * DAY);
-            e.requests.push(self.ctx.now);
+            e.requests.retain(|t| *t > now - 2 * DAY);
+            e.requests.push(now);
             st.save(&self.ctx.state_path)
         });
         if let Err(m) = booked {
@@ -432,7 +457,7 @@ impl Provider for ApiSearchProvider {
             },
             Err(Failure::RetryLater { secs, note }) => {
                 let detail = scrub(format!("retry later: {note}"));
-                self.record(format!("rate_limited: {detail}"), Some(self.ctx.now + secs));
+                self.record(format!("rate_limited: {detail}"), Some((self.ctx.clock)() + secs));
                 Self::stop(Stop::RateLimited, detail)
             }
             Err(Failure::Blocked(note)) => {

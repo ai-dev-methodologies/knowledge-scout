@@ -1,6 +1,6 @@
 //! API search provider (`brave.search`) against a fake API on 127.0.0.1 (the test-only `allow_http` switch). The real
 //! API is never called: there is no key. Field names follow docs/discover-api-search.md (UNVERIFIED ones are marked there).
-use ks_core::discovery::apisearch::{brave, check_endpoint, status, ApiCtx, ApiSearchProvider, BRAVE_HOST};
+use ks_core::discovery::apisearch::{brave, check_endpoint, fixed_clock, status, ApiCtx, ApiSearchProvider, Clock, BRAVE_HOST};
 use ks_core::discovery::canonical::{candidate_id, canonical_url};
 use ks_core::discovery::clock::parse_ts;
 use ks_core::discovery::config::{ApiSearchConfig, DiscoveryConfig};
@@ -97,7 +97,7 @@ fn cfg(_t: &Tmp, f: &Fake, key: PathBuf) -> ApiSearchConfig {
 }
 
 fn provider(t: &Tmp, c: ApiSearchConfig, seen: HashSet<String>, now: &str) -> ApiSearchProvider {
-    ApiSearchProvider::new("brave", brave(), c, ApiCtx { state_path: t.state(), allow_http: true, max_bytes: 1 << 20, seen, now: parse_ts(now).unwrap() }).unwrap()
+    ApiSearchProvider::new("brave", brave(), c, ApiCtx { state_path: t.state(), allow_http: true, max_bytes: 1 << 20, seen, clock: fixed_clock(parse_ts(now).unwrap()) }).unwrap()
 }
 
 fn req(arg: &str) -> PollRequest {
@@ -324,7 +324,7 @@ fn the_endpoint_is_https_on_the_api_host_only() {
     // the provider refuses to be built on a bad endpoint
     let t = Tmp::new();
     let mut c = ApiSearchConfig { key_file: t.key(0o600), endpoint: Some("https://evil.example/x".into()), ..ApiSearchConfig::default() };
-    let ctx = || ApiCtx { state_path: t.state(), allow_http: false, max_bytes: 1 << 20, seen: HashSet::new(), now: 0 };
+    let ctx = || ApiCtx { state_path: t.state(), allow_http: false, max_bytes: 1 << 20, seen: HashSet::new(), clock: fixed_clock(0) };
     assert!(ApiSearchProvider::new("brave", brave(), c.clone(), ctx()).is_err());
     c.endpoint = Some("http://127.0.0.1:9/x".into());
     assert!(ApiSearchProvider::new("brave", brave(), c, ctx()).is_err(), "plain http needs allow_http");
@@ -366,4 +366,70 @@ fn config_block_is_strict_and_validated() {
     assert!(DiscoveryConfig::parse("providers:\n  brave:\n    builtin: brave\n    kinds: [google.search]\n").is_err(), "wrong kind");
     assert!(DiscoveryConfig::parse("providers:\n  g:\n    builtin: google\n    kinds: [google.search]\n    api: {count: 5}\n").is_err());
     assert!(DiscoveryConfig::parse("providers:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    api: {freshness: 2026-12-01to2026-12-08}\n").is_ok());
+}
+
+#[test]
+fn a_clock_stepped_back_never_lets_a_cap_be_exceeded() {
+    // per_hour = per_day = 1: a booking made at 12:00, then the clock steps back to 11:55
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let mut c = cfg(&t, &f, t.key(0o600));
+    (c.per_day, c.per_hour) = (1, 1);
+    assert!(provider(&t, c.clone(), HashSet::new(), NOW).poll(&req("a")).stop.is_none());
+    let mut back = provider(&t, c.clone(), HashSet::new(), "2026-12-09T11:55:00Z");
+    assert!(back.unavailable().is_some_and(|w| w.contains("cap reached")), "a booking dated after now still counts");
+    assert_eq!(back.poll(&req("b")).stop.map(|s| s.0), Some(Stop::RateLimited));
+    assert_eq!(f.log.lock().unwrap().len(), 1, "requests sent");
+    // the day cap alone: a booking just after midnight, the clock back on the day before
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let mut c = cfg(&t, &f, t.key(0o600));
+    c.per_day = 1;
+    assert!(provider(&t, c.clone(), HashSet::new(), "2026-12-10T00:05:00Z").poll(&req("a")).stop.is_none());
+    let mut back = provider(&t, c.clone(), HashSet::new(), "2026-12-09T22:00:00Z");
+    assert!(back.unavailable().is_some_and(|w| w.contains("per_day")), "a future booking counts for today");
+    assert!(back.poll(&req("b")).stop.is_some());
+    assert_eq!(f.log.lock().unwrap().len(), 1, "requests sent");
+    let s = status("brave", &c, &t.state(), parse_ts("2026-12-09T22:00:00Z").unwrap());
+    assert_eq!((s.used_today, s.used_hour), (1, 1));
+}
+
+/// A clock the test moves.
+fn moving(at: &str) -> (Clock, Arc<std::sync::atomic::AtomicI64>) {
+    let t = Arc::new(std::sync::atomic::AtomicI64::new(parse_ts(at).unwrap()));
+    let t2 = t.clone();
+    (Arc::new(move || t2.load(Ordering::SeqCst)), t)
+}
+
+#[test]
+fn a_request_is_booked_at_the_time_it_is_sent_not_when_the_run_started() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let mut c = cfg(&t, &f, t.key(0o600));
+    (c.per_day, c.per_hour) = (1, 1);
+    let ctx = |clock: Clock| ApiCtx { state_path: t.state(), allow_http: true, max_bytes: 1 << 20, seen: HashSet::new(), clock };
+    // the run starts at 12:00; slow providers ahead of it (or a wait for the lock) take 40 minutes
+    let (clock, at) = moving(NOW);
+    let mut p = ApiSearchProvider::new("brave", brave(), c.clone(), ctx(clock)).unwrap();
+    at.store(parse_ts("2026-12-09T12:40:00Z").unwrap(), Ordering::SeqCst);
+    assert!(p.poll(&req("a")).stop.is_none());
+    // the next run, 61 minutes after the first started but 21 after the request went out: the hour is not free
+    let (clock, _) = moving("2026-12-09T13:01:00Z");
+    let mut next = ApiSearchProvider::new("brave", brave(), c.clone(), ctx(clock)).unwrap();
+    assert!(next.unavailable().is_some_and(|w| w.contains("per_hour")), "booked at 12:40");
+    assert!(next.poll(&req("b")).stop.is_some());
+    assert_eq!(f.log.lock().unwrap().len(), 1, "requests sent");
+    // a run that starts on one UTC day and sends on the next books the request on the day it was sent
+    let t = Tmp::new();
+    let mut c = cfg(&t, &f, t.key(0o600));
+    c.per_day = 1;
+    let ctx = |clock: Clock| ApiCtx { state_path: t.state(), allow_http: true, max_bytes: 1 << 20, seen: HashSet::new(), clock };
+    let (clock, at) = moving("2026-12-09T23:55:00Z");
+    let mut p = ApiSearchProvider::new("brave", brave(), c.clone(), ctx(clock)).unwrap();
+    at.store(parse_ts("2026-12-10T00:10:00Z").unwrap(), Ordering::SeqCst);
+    assert!(p.poll(&req("a")).stop.is_none());
+    let (clock, _) = moving("2026-12-10T05:00:00Z");
+    let mut next = ApiSearchProvider::new("brave", brave(), c, ctx(clock)).unwrap();
+    assert!(next.unavailable().is_some_and(|w| w.contains("per_day")), "booked on 12-10");
+    assert_eq!(f.log.lock().unwrap().len(), 2, "requests sent");
 }

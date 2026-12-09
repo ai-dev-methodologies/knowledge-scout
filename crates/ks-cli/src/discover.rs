@@ -41,6 +41,15 @@ impl DirArg {
             None => Ok(system_now()),
         }
     }
+    /// The clock of an API search provider: the system clock, read when each request is booked; a replay's `--now`
+    /// stays fixed.
+    fn clock(&self, now: Ts) -> apisearch::Clock {
+        if self.now.is_some() {
+            apisearch::fixed_clock(now)
+        } else {
+            apisearch::system_clock()
+        }
+    }
     fn dir(&self) -> Dir {
         Dir::new(&self.dir)
     }
@@ -196,7 +205,7 @@ fn plan(d: &DirArg) -> Result<ExitCode> {
 }
 
 /// The providers discovery.yaml declares, ready to poll.
-fn providers(dir: &Dir, st: &State, now: Ts) -> Result<ProviderSet> {
+fn providers(dir: &Dir, st: &State, now: Ts, clock: &apisearch::Clock) -> Result<ProviderSet> {
     let mut set = ProviderSet::default();
     for (name, p) in &st.config.providers {
         let kinds: Vec<&str> = p.kinds.iter().map(String::as_str).collect();
@@ -208,7 +217,7 @@ fn providers(dir: &Dir, st: &State, now: Ts) -> Result<ProviderSet> {
             }),
             (None, Some("google")) => Box::new(GoogleProvider::new(p, seen_ids(st), now)?),
             (None, Some("brave")) => {
-                let ctx = ApiCtx { state_path: dir.api_search_state(), allow_http: st.config.collect.allow_http, max_bytes: st.config.collect.max_bytes, seen: seen_ids(st), now };
+                let ctx = ApiCtx { state_path: dir.api_search_state(), allow_http: st.config.collect.allow_http, max_bytes: st.config.collect.max_bytes, seen: seen_ids(st), clock: clock.clone() };
                 Box::new(ApiSearchProvider::new(name, apisearch::brave(), p.api.clone().unwrap_or_default(), ctx).map_err(anyhow::Error::msg)?)
             }
             _ => bail!("providers.{name}: set exactly one of exec and builtin"),
@@ -275,7 +284,7 @@ fn poll(d: &DirArg, max_channels: Option<usize>) -> Result<ExitCode> {
     let now = d.now()?;
     // validated (and the cards read) before any provider runs
     let st = load(&dir)?;
-    let mut set = providers(&dir, &st, now)?;
+    let mut set = providers(&dir, &st, now, &d.clock(now))?;
     let (mut nov, what) = novelty(&dir, &st);
     let report = cycle::poll(&dir, &mut set, nov.as_mut(), now, max_channels)?;
     let mut v = serde_json::to_value(&report)?;
