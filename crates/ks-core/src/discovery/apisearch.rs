@@ -307,21 +307,7 @@ impl ApiSearchProvider {
 
     /// `Err`: why no request may be sent now, as the stop a poll would report.
     fn gate(&self) -> Result<String, (Stop, String)> {
-        let key = load_key(&self.cfg.key_file).map_err(|e| (Stop::Blocked, e.note().to_string()))?;
-        let state = StateFile::load(&self.ctx.state_path).map_err(|m| (Stop::Failed, m))?;
-        let e = state.providers.get(&self.name).cloned().unwrap_or_default();
-        let now = self.ctx.now;
-        if let Some(t) = e.retry_after.filter(|t| *t > now) {
-            return Err((Stop::RateLimited, format!("retry later: paused until {} ({})", format_ts(t), e.last_status.as_deref().unwrap_or("rate limited"))));
-        }
-        let (h, d) = (e.used_hour(now), e.used_today(now));
-        if h >= self.cfg.per_hour {
-            return Err((Stop::RateLimited, format!("retry later: per_hour cap reached ({h} of {} queries in the last hour)", self.cfg.per_hour)));
-        }
-        if d >= self.cfg.per_day {
-            return Err((Stop::RateLimited, format!("retry later: per_day cap reached ({d} of {} queries today, UTC)", self.cfg.per_day)));
-        }
-        Ok(key)
+        gate_at(&self.name, &self.cfg, &self.ctx.state_path, self.ctx.now)
     }
 
     fn stop(stop: Stop, detail: String) -> PollResult {
@@ -365,6 +351,30 @@ impl ApiSearchProvider {
         };
         serde_json::from_slice(&body).map_err(|_| Failure::Failed(format!("HTTP {status} body is not valid JSON")))
     }
+}
+
+/// The key, or why provider `name` may not send a request at `now` (as the stop a poll would report).
+fn gate_at(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> Result<String, (Stop, String)> {
+    let key = load_key(&cfg.key_file).map_err(|e| (Stop::Blocked, e.note().to_string()))?;
+    let state = StateFile::load(state_path).map_err(|m| (Stop::Failed, m))?;
+    let e = state.providers.get(name).cloned().unwrap_or_default();
+    if let Some(t) = e.retry_after.filter(|t| *t > now) {
+        return Err((Stop::RateLimited, format!("retry later: paused until {} ({})", format_ts(t), e.last_status.as_deref().unwrap_or("rate limited"))));
+    }
+    let (h, d) = (e.used_hour(now), e.used_today(now));
+    if h >= cfg.per_hour {
+        return Err((Stop::RateLimited, format!("retry later: per_hour cap reached ({h} of {} queries in the last hour)", cfg.per_hour)));
+    }
+    if d >= cfg.per_day {
+        return Err((Stop::RateLimited, format!("retry later: per_day cap reached ({d} of {} queries today, UTC)", cfg.per_day)));
+    }
+    Ok(key)
+}
+
+/// Why provider `name` would skip a poll at `now` (what `Provider::unavailable` says), without building it: for the
+/// dry run `ks discover plan`.
+pub fn unavailable_at(name: &str, cfg: &ApiSearchConfig, state_path: &Path, now: Ts) -> Option<String> {
+    gate_at(name, cfg, state_path, now).err().map(|(_, m)| format!("{name}: {m}"))
 }
 
 fn check_query(q: &str) -> Result<(), String> {

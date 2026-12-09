@@ -736,3 +736,72 @@ fn the_daily_cap_holds_across_runs() {
     assert!(json_out(&o)["not_polled"].to_string().contains("per_day cap reached"), "{}", out(&o));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
+
+/// F1: brave without a key next to a working medium provider, on a budget of 3 discovery pages; three brave channels
+/// sort first (equal value, channel id order).
+fn mixed_setup(t: &Tmp) -> PathBuf {
+    let d = t.join("disc");
+    fs::create_dir_all(&d).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    fs::write(
+        d.join("discovery.yaml"),
+        format!(
+            "budget:\n  pages_per_day: 3\n  queue_target: 100\n  discovery_share_min: 1.0\n  discovery_share_max: 1.0\nproviders:\n  fake:\n    exec: [{:?}]\n    kinds: [medium.tag]\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    api:\n      key_file: {}\n",
+            exe.display().to_string(),
+            t.join("absent.key").display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        d.join("topics.yaml"),
+        "topics:\n  - id: mem\n    title: Agent memory\n    keywords:\n      core: [agent memory, long-term memory]\n      adjacent: [vector database]\n    channels:\n      - {kind: brave.search, arg: \"agent memory 1\"}\n      - {kind: brave.search, arg: \"agent memory 2\"}\n      - {kind: brave.search, arg: \"agent memory 3\"}\n      - {kind: medium.tag, arg: agent-memory}\n",
+    )
+    .unwrap();
+    d
+}
+
+#[test]
+fn an_unavailable_provider_takes_no_budget_and_no_channel_slots() {
+    let t = Tmp::new();
+    let d = mixed_setup(&t);
+    for (i, now) in ["2026-12-02T12:00:00Z", "2026-12-03T12:00:00Z", "2026-12-04T12:00:00Z"].iter().enumerate() {
+        let o = ks(&d, &["poll"], now);
+        assert!(o.status.success(), "{}", err(&o));
+        let v = json_out(&o);
+        let polled: Vec<&str> = v["polled"].as_array().unwrap().iter().map(|p| p["provider"].as_str().unwrap()).collect();
+        assert_eq!(polled, ["fake"], "run {i}: the medium channel is polled while brave is skipped: {v}");
+        assert!(v["not_polled"].to_string().contains("no key"), "run {i}: the skip is still noted: {v}");
+    }
+    assert_eq!(rows(&d.join("polls.jsonl")).iter().filter(|p| p["provider"] == "brave").count(), 0, "a skip is no poll");
+    // --max-channels counts polled channels, not skipped ones
+    let t2 = Tmp::new();
+    let d2 = mixed_setup(&t2);
+    let o = ks(&d2, &["poll", "--max-channels", "1"], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json_out(&o);
+    assert_eq!(v["polled"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["polled"][0]["provider"], "fake", "{v}");
+    // the dry run shows the same choice
+    let p = json_out(&ks(&d2, &["plan"], "2026-12-03T12:00:00Z"));
+    let chosen: Vec<&str> = p["entries"].as_array().unwrap().iter().filter(|e| e["chosen"] == true).map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(chosen, ["medium.tag"], "{p}");
+}
+
+#[test]
+fn a_provider_capped_mid_run_hands_its_pages_to_the_next_channel() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Tmp::new();
+    let (base, hits) = fake_api(200, api_results());
+    let d = mixed_setup(&t);
+    fs::write(t.join("absent.key"), format!("{API_KEY}\n")).unwrap();
+    fs::set_permissions(t.join("absent.key"), fs::Permissions::from_mode(0o600)).unwrap();
+    let y = fs::read_to_string(d.join("discovery.yaml")).unwrap();
+    fs::write(d.join("discovery.yaml"), format!("collect:\n  allow_http: true\n{y}      endpoint: {base}/res/v1/web/search\n      per_hour: 1\n")).unwrap();
+    let o = ks(&d, &["poll"], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json_out(&o);
+    let polled: Vec<&str> = v["polled"].as_array().unwrap().iter().map(|p| p["provider"].as_str().unwrap()).collect();
+    assert_eq!(polled, ["brave", "fake"], "{v}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(v["not_polled"].to_string().contains("per_hour cap reached"), "{v}");
+}

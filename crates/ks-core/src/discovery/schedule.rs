@@ -156,6 +156,12 @@ pub fn pages_used_today(st: &State, now: Ts) -> u32 {
 /// Choose channels by V_c, highest first, until the discovery pages left today are spent. `kinds` are the channel
 /// kinds some provider serves.
 pub fn plan(st: &State, now: Ts, kinds: &HashSet<String>) -> Plan {
+    plan_available(st, now, kinds, &BTreeMap::new())
+}
+
+/// `plan`, where `unavailable` maps the kinds whose provider cannot poll now (no key, a cap, a pause) to why. Their
+/// channels are skipped with that note and reserve no pages, so only channels that can be polled compete for the budget.
+pub fn plan_available(st: &State, now: Ts, kinds: &HashSet<String>, unavailable: &BTreeMap<String, String>) -> Plan {
     let b = &st.config.budget;
     let pending = st.queue.values().filter(|q| q.state == QueueState::Pending).count();
     let share = discovery_share(pending, b.queue_target, b.discovery_share_min, b.discovery_share_max);
@@ -189,6 +195,8 @@ pub fn plan(st: &State, now: Ts, kinds: &HashSet<String>) -> Plan {
     for e in &mut entries {
         if !kinds.contains(&e.kind) {
             e.skipped = Some(format!("no provider serves {}", e.kind));
+        } else if let Some(why) = unavailable.get(&e.kind) {
+            e.skipped = Some(format!("skipped: {why}"));
         } else if e.pages > left {
             e.skipped = Some(format!("needs {} pages, {left} left today", e.pages));
         } else {

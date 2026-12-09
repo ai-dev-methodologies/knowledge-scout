@@ -9,7 +9,7 @@ use super::clock::{format_ts, Ts};
 use super::digest::queue_effect;
 use super::novelty::Novelty;
 use super::provider::{ChannelRef, PollRequest, Provider, Stop};
-use super::schedule::{self, after_poll, plan, truncate_at_marker, PollOutcome};
+use super::schedule::{self, after_poll, plan_available, truncate_at_marker, PollOutcome};
 use super::select::{select, Incoming};
 use super::store::{append_jsonl, latest_by_id, Band, By, CalibrationRow, ChannelRow, Decision, DecisionRow, Dir, FetchKind, Lock, PollRow, QueueRow, QueueState, State};
 use crate::Result;
@@ -30,6 +30,17 @@ impl ProviderSet {
     /// Every channel kind some provider serves.
     pub fn kinds(&self) -> HashSet<String> {
         self.entries.iter().flat_map(|e| e.1.iter().cloned()).collect()
+    }
+
+    /// The kinds whose provider cannot poll now (`Provider::unavailable`), with why.
+    pub fn unavailable_kinds(&mut self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (_, kinds, p) in &mut self.entries {
+            if let Some(why) = p.unavailable() {
+                out.extend(kinds.iter().map(|k| (k.clone(), why.clone())));
+            }
+        }
+        out
     }
 
     fn get(&mut self, kind: &str) -> Option<(&str, &mut Box<dyn Provider>)> {
@@ -168,13 +179,26 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
 
     // plan and poll
     let cfg = st.config.scheduler.clone();
-    let p = plan(&st, now, &providers.kinds());
+    // a provider that cannot poll (no key, a cap, a pause) is asked first: its channels take no pages and no slots
+    let unavailable = providers.unavailable_kinds();
+    let p = plan_available(&st, now, &providers.kinds(), &unavailable);
     let mut left = p.budget.remaining;
+    // the plan's choice, made again as the run goes: pages are reserved only for channels that are really polled, so
+    // a channel skipped or stopped mid-run hands its pages to the next channel that fits (as the plan would have)
+    let mut reserve = f64::from(p.budget.remaining);
+    let mut taken = 0usize;
     let mut stopped: HashSet<String> = HashSet::new();
     let mut incoming: Vec<Incoming> = vec![];
     let mut pending: Vec<Pending> = vec![];
-    for e in p.entries.iter().filter(|e| e.chosen).take(max_channels.unwrap_or(usize::MAX)) {
-        let ch = st.channels[&e.channel].clone();
+    for e in &p.entries {
+        if let Some(why) = unavailable.get(&e.kind) {
+            report.not_polled.push((e.channel.clone(), format!("skipped: {why}")));
+            continue;
+        }
+        if e.pages > reserve || taken >= max_channels.unwrap_or(usize::MAX) {
+            continue;
+        }
+        let Some(ch) = st.channels.get(&e.channel).cloned() else { continue };
         let Some((name, provider)) = providers.get(&ch.kind) else { continue };
         let name = name.to_string();
         if stopped.contains(&name) {
@@ -185,6 +209,8 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
             report.not_polled.push((ch.id.clone(), format!("skipped: {why}")));
             continue;
         }
+        reserve -= e.pages;
+        taken += 1;
         let max_pages = cfg.max_pages_per_poll.min(left);
         if max_pages == 0 {
             report.not_polled.push((ch.id.clone(), "no discovery pages left today".into()));

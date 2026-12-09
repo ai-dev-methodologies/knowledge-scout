@@ -79,7 +79,7 @@ What the client uses:
 | `401`, `403` | `blocked`: "check the key"; `ks discover poll` exits 3 |
 | redirect, bad JSON, too large, `5xx`, timeout | `failed` |
 
-A skip is not a poll: it writes no `polls.jsonl` row, so the channel's statistics are untouched.
+A skip is not a poll: it writes no `polls.jsonl` row, so the channel's statistics are untouched. A skip also costs other providers nothing. The cycle asks every provider whether it can poll before it plans. The channels of a provider that cannot poll (no key, a cap, a pause) take no pages from the day's budget and no `--max-channels` slot, so the other providers' channels are planned as if they were not there. The same holds for a provider that reaches its cap or stops during the run: its remaining channels hand their pages to the next channel that fits. `ks discover plan` shows such channels with `skipped: <why>`.
 
 ## What is sent
 

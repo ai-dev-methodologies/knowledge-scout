@@ -181,7 +181,14 @@ fn plan(d: &DirArg) -> Result<ExitCode> {
     let now = d.now()?;
     let st = load_recovered(&d.dir(), now, None)?;
     let kinds: HashSet<String> = st.config.providers.values().flat_map(|p| p.kinds.iter().cloned()).collect();
-    let mut v = serde_json::to_value(schedule::plan(&st, now, &kinds))?;
+    // what a poll would skip (an API search provider without a key, at a cap or paused) takes no budget here either
+    let mut unavailable = std::collections::BTreeMap::new();
+    for (name, p) in st.config.providers.iter().filter(|(_, p)| p.builtin.as_deref() == Some("brave")) {
+        if let Some(why) = apisearch::unavailable_at(name, &p.api.clone().unwrap_or_default(), &d.dir().api_search_state(), now) {
+            unavailable.extend(p.kinds.iter().map(|k| (k.clone(), why.clone())));
+        }
+    }
+    let mut v = serde_json::to_value(schedule::plan_available(&st, now, &kinds, &unavailable))?;
     v["retirement_proposals"] = serde_json::to_value(schedule::retirement_proposals(&st))?;
     v["new_topic_signals"] = serde_json::to_value(schedule::new_topic_signals(&st, now))?;
     print_json(&v);
