@@ -220,7 +220,7 @@ impl Collector {
                 let st = if s { stop("login_required", &own, &detail) } else { None };
                 (Some(ev(FetchKind::LoginRequired)), "login_required", Some(detail), st)
             }
-            // contract §10: a robots refusal is a terminal `skipped` event with its reason
+            // a robots refusal is a terminal `skipped` event with its reason
             Outcome::Skipped(d) => (Some(FetchEvent { reason: Some(d.clone()), ..ev(FetchKind::Skipped) }), "skipped_robots", Some(d), None),
             // a plain 403 for this page in two runs in a row: the page is forbidden, not the host throttling us
             Outcome::Blocked { detail, forbidden: true, .. } if self.last_event.get(&row.id) == Some(&FetchKind::Blocked) => {

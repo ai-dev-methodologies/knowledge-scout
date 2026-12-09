@@ -17,7 +17,7 @@ Only one `ks collect` runs per directory (`D/collect.lock`). The lock and the li
 | File | Who writes | Content |
 |---|---|---|
 | `D/queue.jsonl` | `ks discover` | read: rows with the latest state `pending`, minus ids whose latest fetch event is `fetched`, `failed`, `noise` or `skipped` (discover has not folded it in yet). Order: priority, oldest, id. |
-| `D/fetch-events.jsonl` | `ks collect` and plugins | `{id, url, event, path?, sha256?, title?, reason?, at}` with `event` = `fetched`, `failed`, `noise`, `skipped`, `login_required`, `blocked`. `skipped` (contract §10, added 2026-12-09) means deliberately not fetched (robots.txt disallows it); it is terminal and `reason` is required. `ks discover` folds it into the queue as `skipped` and does not count it as a failure or a reject. Absent optional fields are not written. `path` is relative to `D` when the file is under it. `blocked` and `login_required` leave the queue row pending. |
+| `D/fetch-events.jsonl` | `ks collect` and plugins | `{id, url, event, path?, sha256?, title?, reason?, at}` with `event` = `fetched`, `failed`, `noise`, `skipped`, `login_required`, `blocked`. `skipped` means deliberately not fetched (robots.txt disallows it); it is terminal and `reason` is required. `ks discover` folds it into the queue as `skipped` and does not count it as a failure or a reject. Absent optional fields are not written. `path` is relative to `D` when the file is under it. `blocked` and `login_required` leave the queue row pending. |
 | `D/<out>/<topic>/<id>.md` | the fetcher | the article (default `out: articles`) |
 | `D/collect-log.jsonl` | `ks collect` | `{at, id, url, fetcher, result, detail}`: the reason for each result. `result` adds `skipped_robots` (a `skipped` event), `rate_stop` and `deferred` (no event; the row stays pending) to the event names. |
 | `D/collect-state.json` | `ks collect` | the limiter: per host the request times of the last 24 h, `next_at`, `blocked_until`, `throttles`, and `stop` (`{at, kind, detail}`: why the last run stopped working on the host; cleared by the next normal answer). A damaged file is an error, never reset silently. Each request is booked and saved (written, fsynced, renamed) before it is sent; when the file cannot be saved, nothing is sent (`rate_stop` for that host). Times in the future left by a clock that jumped forward are clamped before use (request times dropped, `next_at` to one interval plus jitter, `blocked_until` to `backoff_max_secs`), so a skewed clock cannot block a host for longer than that. |
@@ -65,7 +65,7 @@ collect:
 
 ## The exec plugin protocol
 
-**Politeness is the plugin's obligation.** ks does not put an exec plugin's requests through its limiter or robots.txt check (the plugin may need its own browser session and its own state, as research's Medium fetcher does with `work/collector/rate_state.json`). A plugin must keep §12's rules itself: one request at a time per host, every request through a persistent rate limiter, robots.txt respected for what it fetches, and exit 3 rather than waiting out a long limit.
+**Politeness is the plugin's obligation.** ks does not put an exec plugin's requests through its limiter or robots.txt check (the plugin may need its own browser session and its own state). A plugin must keep the rules of [ARCHITECTURE.md](../ARCHITECTURE.md#12-collect) itself: one request at a time per host, every request through a persistent rate limiter, robots.txt respected for what it fetches, and exit 3 rather than waiting out a long limit.
 
 For hosts the built-in fetcher must not or cannot serve (for example Medium, which needs a signed-in browser), an external program fetches one URL per invocation. It runs through the same runner as discovery's external providers: its own process group, killed with all its children at `timeout_secs`, at most 16 MiB of stdout, no environment variable naming Redis.
 
@@ -92,7 +92,7 @@ The plugin writes the article to `out_path` and prints one JSON line on stdout; 
 
 The run is done when the plugin process exits and its pipes are drained; a helper it started in another process group (a browser launched with `setsid`) that still holds stdout open does not delay the result. Helpers should still close or redirect their stdio.
 
-The plugin owns its own rate limiting (research's Medium fetcher keeps `work/collector/rate_state.json`); ks only guarantees one plugin call at a time per directory. A script is never run through its shebang: `exec` starts with an interpreter, e.g. `[python3, medium_fetcher.py]`.
+The plugin owns its own rate limiting (for example in its own state file); ks only guarantees one plugin call at a time per directory. A script is never run through its shebang: `exec` starts with an interpreter, e.g. `[python3, medium_fetcher.py]`.
 
 ## Not in this version
 

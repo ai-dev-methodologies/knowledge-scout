@@ -295,7 +295,7 @@ pub fn countable(term: &str) -> bool {
 /// The common text terms of `t` in a pool of `n` cards, with their document frequency `df(term)` (None: not counted):
 /// countable terms in more than `COMMON_SHARE` of the pool and more than `COMMON_MIN_DF` cards. They still add to a
 /// card's score, but a card they alone match is not a candidate, so a query word like "the" or "으로" does not pull in
-/// most of the pool (on a 17,475-card pool, 9 of 10 query texts matched over 4,400 cards this way). None when every
+/// most of the pool (on a large private pool, 9 of 10 query texts matched over 4,400 cards this way). None when every
 /// text term is common and `t` has no canonical term: then the common words are all the query has, and they match as
 /// usual.
 pub fn common_terms(t: &QueryTerms, n: usize, df: &dyn Fn(&str) -> Option<usize>) -> HashMap<String, usize> {

@@ -10,7 +10,7 @@ Read on **2026-12-09** (reading only; the API itself was never called):
 - Rate limiting guide: <https://api-dashboard.search.brave.com/app/documentation/web-search/rate-limiting> (the "Guides › Rate limiting" page)
 - OpenAPI spec, version 1.0.0: <https://api-dashboard.search.brave.com/openapi.json> (parameters, `SearchResult`, `Profile`)
 
-`chub search "brave search api"` found no Brave entry, so the official pages were used. Check them again before you rely on a field: the API is versioned and changes.
+The official Brave pages were used. Check them again before you rely on a field: the API is versioned and changes.
 
 What the client uses:
 

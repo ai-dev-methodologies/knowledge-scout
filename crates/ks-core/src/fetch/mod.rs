@@ -4,7 +4,7 @@
 //! D/queue.jsonl (pending, highest priority first) ─▶ engine ─▶ fetcher by host rule
 //!    ├─ http  (built in): robots.txt, persistent per-host limiter, caps, extraction ─▶ <out>/<topic>/<id>.md
 //!    └─ exec  (plugin):   one JSON request on stdin, one JSON result on stdout (docs/collect.md)
-//! ─▶ D/fetch-events.jsonl (contract v1 §10)   D/collect-log.jsonl (why, for people)   D/collect-state.json (limiter)
+//! ─▶ D/fetch-events.jsonl (event contract: docs/collect.md)   D/collect-log.jsonl (why, for people)   D/collect-state.json (limiter)
 //! ```
 //! Only one `ks collect` runs per directory (a lock file), so no host is ever requested twice at once.
 pub mod addr;
