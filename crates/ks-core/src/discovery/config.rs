@@ -253,7 +253,8 @@ impl ApiSearchConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BudgetConfig {
-    /// B: page loads per day for discovery and collection together.
+    /// B: page loads per day. The budget is split between discovery and collection, but only discovery's share is enforced;
+    /// `ks collect` is limited per host by its own limiter.
     pub pages_per_day: u32,
     /// Q*: the pending queue length at which discovery gets its smallest share.
     pub queue_target: usize,
@@ -665,7 +666,7 @@ providers: {}
 #   novelty: redis
 
 budget:
-  pages_per_day: 600         # B: page loads per day, discovery and collection together
+  pages_per_day: 600         # B: page loads per day; only discovery's share is enforced (collection has per-host limits)
   queue_target: 200          # Q*: with this many accepted articles waiting, discovery gets its smallest share
   discovery_share_min: 0.2
   discovery_share_max: 0.6

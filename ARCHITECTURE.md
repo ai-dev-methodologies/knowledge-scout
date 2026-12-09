@@ -202,7 +202,7 @@ At `S ≥ τ_hi` (0.55 by default) an article is accepted; at `S ≤ τ_lo` (0.1
 
 `ks collect` fetches what `ks discover` queued, so the repository covers discovery, selection and collection. Only public pages are fetched by the built-in code; hosts that need a login go to a plugin.
 
-Sections 11 and 12 are one loop. Discovery spends the page budget and the person's review time; collection spends the page budget on the fetches that discovery chose; the fetch events flow back and tune the next plan. Processing (turning an article into a card) happens outside `ks` and re-enters through `ks card import` and the validation gate (section 10).
+Sections 11 and 12 are one loop. Discovery spends the page budget and the person's review time; collection fetches what discovery chose (only discovery's share of the page budget is enforced; collection is limited per host by its own limiter); the fetch events flow back and tune the next plan. Processing (turning an article into a card) happens outside `ks` and re-enters through `ks card import` and the validation gate (section 10).
 
 ```mermaid
 flowchart LR
