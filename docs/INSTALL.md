@@ -17,9 +17,9 @@ docker compose up -d
 The plugin does not bundle the `ks` executable, so install it first.
 
 ```bash
-cargo install --git https://github.com/ai-dev-methodologies/knowledge-scout ks-cli
+cargo install --locked --git https://github.com/ai-dev-methodologies/knowledge-scout --tag v0.4.0 ks-cli
 # or, from a cloned repository
-cargo install --path crates/ks-cli
+cargo install --locked --path crates/ks-cli
 ```
 
 The installed executable is `ks`. Find its path with `command -v ks` (usually `~/.cargo/bin/ks`). You enter this path when you install the plugin.

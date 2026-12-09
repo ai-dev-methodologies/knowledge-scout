@@ -49,7 +49,7 @@ flowchart TB
 
 <!-- s:diagram -->
 ## 아키텍처 구조도
-전체 시스템은 여섯 단계가 한 바퀴로 이어집니다. 골라 둔 글은 카드 공장을 거쳐 Markdown 카드가 됩니다. Redis가 카드를 색인하면 Claude Code나 팀용 원격 MCP 서버가 그 카드를 불러 씁니다. 설계하다 생긴 새 질문은 다시 수집 큐로 들어갑니다. 앞의 두 단계는 일부가 이 저장소 밖에서 돌아갑니다. `ks discover`나 `ks research search --queue`가 큐를 쓰면 `ks collect`(또는 직접 돌리는 수집기)가 글을 가져옵니다. 카드 공장이 만든 결과는 `ks card import`로 들여오고, 카드 한 장은 `/ks:add`로 씁니다.
+전체 시스템은 여섯 단계가 한 바퀴로 이어집니다. 골라 둔 글은 카드 공장을 거쳐 Markdown 카드가 됩니다. Redis가 카드를 색인하면 Claude Code나 팀용 원격 MCP 서버가 그 카드를 불러 씁니다. 설계하다 생긴 새 질문은 다시 수집 큐로 들어갑니다. 앞의 두 단계는 일부가 이 저장소 밖에서 돌아갑니다. `ks discover`가 자기 `queue.jsonl`을 쓰면 `ks collect`가 글을 가져옵니다(`ks research search --queue`는 직접 돌리는 수집기용으로 다른 형식을 씁니다). 카드 공장이 만든 결과는 `ks card import`로 들여오고, 카드 한 장은 `/ks:add`로 씁니다.
 
 ```mermaid
 flowchart TB

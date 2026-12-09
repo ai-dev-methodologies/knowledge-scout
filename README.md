@@ -49,7 +49,7 @@ My part was to move these principles from agents to the design work that a perso
 
 <!-- s:diagram -->
 ## Architecture
-The system is a loop of six stages. The articles you pick pass through the card factory and become Markdown cards. Redis indexes the cards, and Claude Code or the remote MCP server for a team calls them up. Questions that come up during design go back into the collection queue. The first two stages run partly outside this repository: `ks discover` or `ks research search --queue` writes the queue, `ks collect` (or a collector you run yourself) fetches the articles, and `ks card import` loads the card factory's output. `/ks:add` writes one card at a time.
+The system is a loop of six stages. The articles you pick pass through the card factory and become Markdown cards. Redis indexes the cards, and Claude Code or the remote MCP server for a team calls them up. Questions that come up during design go back into the collection queue. The first two stages run partly outside this repository: `ks discover` writes its own `queue.jsonl`, which `ks collect` fetches (`ks research search --queue` writes a different format for a collector you run yourself), and `ks card import` loads the card factory's output. `/ks:add` writes one card at a time.
 
 ```mermaid
 flowchart TB

@@ -17,9 +17,9 @@ docker compose up -d
 plugin은 `ks` 실행 파일을 포함하지 않으므로 먼저 설치해야 합니다.
 
 ```bash
-cargo install --git https://github.com/ai-dev-methodologies/knowledge-scout ks-cli
+cargo install --locked --git https://github.com/ai-dev-methodologies/knowledge-scout --tag v0.4.0 ks-cli
 # 또는 클론한 저장소에서
-cargo install --path crates/ks-cli
+cargo install --locked --path crates/ks-cli
 ```
 
 설치되는 실행 파일은 `ks`입니다. 경로는 `command -v ks`로 확인합니다(보통 `~/.cargo/bin/ks`). plugin을 설치할 때 이 경로를 입력합니다.

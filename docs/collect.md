@@ -1,6 +1,6 @@
 # ks collect
 
-`ks collect` fetches the articles `ks discover` queued. The directory `D` of discovery (`--dir D`) holds all state.
+`ks collect` fetches the articles `ks discover` queued. It reads only `D/queue.jsonl` (rows `{id,url,topic,priority,enqueued_at,state}`). The `ks research search --queue` file (`{"v":1,"card_key",…}` lines) is a different format for an external collector: never append it to `D/queue.jsonl`, or `ks collect` and `ks discover` fail with `missing field 'id'`. The directory `D` of discovery (`--dir D`) holds all state.
 
 ```
 ks collect run --dir D [--max N] [--dry-run]   # fetch pending queue rows, highest priority first
