@@ -85,7 +85,7 @@ impl Default for CollectConfig {
     fn default() -> Self {
         CollectConfig {
             out: PathBuf::from("articles"),
-            user_agent: format!("knowledge-scout/{} (+https://github.com/; ks collect)", env!("CARGO_PKG_VERSION")),
+            user_agent: format!("knowledge-scout/{} (+https://github.com/ai-dev-methodologies/knowledge-scout; ks collect)", env!("CARGO_PKG_VERSION")),
             allow_http: false,
             timeout_secs: 20,
             max_redirects: 5,
@@ -743,6 +743,12 @@ topics:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_collector_user_agent_names_the_project_page() {
+        let ua = CollectConfig::default().user_agent;
+        assert!(ua.contains("(+https://github.com/ai-dev-methodologies/knowledge-scout; ks collect)"), "{ua}");
+    }
 
     #[test]
     fn the_templates_parse_and_state_the_defaults() {

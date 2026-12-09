@@ -29,7 +29,7 @@ Unknown keys are errors. Everything is optional; these are the defaults.
 ```yaml
 collect:
   out: articles                 # relative to D
-  user_agent: "knowledge-scout/<version> (+https://github.com/; ks collect)"
+  user_agent: "knowledge-scout/<version> (+https://github.com/ai-dev-methodologies/knowledge-scout; ks collect)"
   allow_http: false             # TEST ONLY: plain http and the literal host 127.0.0.1 (the in-process test server)
   timeout_secs: 20
   max_redirects: 5
