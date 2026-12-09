@@ -189,6 +189,9 @@ pub fn poll(dir: &Dir, providers: &mut ProviderSet, novelty: &mut dyn Novelty, n
     let cfg = st.config.scheduler.clone();
     // a provider that cannot poll (no key, a cap, a pause) is asked first: its channels take no pages and no slots
     let unavailable = providers.unavailable_kinds();
+    if providers.kinds().is_empty() {
+        report.not_polled.push(("-".into(), "no provider enabled: nothing was requested. Enable one in discovery.yaml (providers:) and add a channel in topics.yaml".into()));
+    }
     let p = plan_available(&st, now, &providers.kinds(), &unavailable.iter().map(|(k, (_, why))| (k.clone(), why.note.clone())).collect());
     let mut left = p.budget.remaining;
     // the plan's choice, made again as the run goes: pages are reserved only for channels that are really polled, so

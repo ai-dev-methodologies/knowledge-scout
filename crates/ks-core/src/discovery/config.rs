@@ -630,15 +630,19 @@ pub const DISCOVERY_TEMPLATE: &str = r#"# ks discover settings. Every value is t
 
 # Providers poll channels. An external provider runs as an argv whose first element is an interpreter or a binary
 # (never a script run through its shebang) and speaks the discovery protocol v1 on stdin/stdout.
-providers:
-  google:
-    builtin: google          # Google search through the ks browser daemon (`ks auth google` first)
-    kinds: [google.search]
-    window_days: 7           # only results from the last 7 days (an after: date in the query)
-    items_per_page: 10
-    timeout_secs: 600
+# Nothing is enabled by default: until you uncomment a provider here AND add a channel in topics.yaml, `ks discover poll`
+# makes no network request. Enabling a provider is your explicit opt-in.
+providers: {}
+  # Google through the ks browser daemon (`ks auth google` first). Automated Google queries may violate Google's terms:
+  # enable it only if you accept that. It starts a headless Chrome.
+  # google:
+  #   builtin: google
+  #   kinds: [google.search]
+  #   window_days: 7           # only results from the last 7 days (an after: date in the query)
+  #   items_per_page: 10
+  #   timeout_secs: 600
   # An API search provider (no browser, no CAPTCHA): see docs/discover-api-search.md. Save the key to key_file with mode 0600.
-  # brave:
+  # brave:                   # (a paid or quota-limited API: each query spends your quota)
   #   builtin: brave
   #   kinds: [brave.search]
   #   api:
@@ -650,14 +654,14 @@ providers:
   #     timeout_secs: 20
   # medium:
   #   exec: [python3, medium_provider.py]
-  #   cwd: ../research
+  #   cwd: ../my-provider
   #   kinds: [medium.tag, medium.search, medium.pub, medium.author]
   #   items_per_page: 10
   #   timeout_secs: 600
 
 # The ks data directory whose cards count as already collected; novelty searches them (redis | file | off).
 # cards:
-#   data: ../ks-data
+#   data: ../my-cards
 #   novelty: redis
 
 budget:
@@ -730,8 +734,10 @@ topics:
       exclude: [crypto]
     subtopics:
       - {id: episodic, keywords: [episodic memory]}
-    channels:
-      - {kind: google.search, arg: '"agent memory" site:medium.com'}
+    # Opt in: enable a provider in discovery.yaml, then add a channel it serves, for example
+    #   - {kind: brave.search, arg: '"agent memory"'}
+    #   - {kind: google.search, arg: '"agent memory" site:medium.com'}
+    channels: []
 "#;
 
 #[cfg(test)]

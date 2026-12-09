@@ -198,10 +198,25 @@ fn init_writes_commented_templates_once_and_plan_reads_them() {
     assert!(o.status.success(), "{}", err(&o));
     let p = json_out(&o);
     assert_eq!(p["budget"]["discovery_pages"], 360);
-    let e = &p["entries"][0];
-    assert_eq!((e["kind"].as_str(), e["chosen"].as_bool()), (Some("google.search"), Some(true)), "{p}");
-    assert!(e["value"].as_f64().unwrap() > 0.0);
+    assert!(p["entries"].as_array().unwrap().is_empty(), "a fresh config plans no channel: {p}");
     assert!(!d2.join("channels.jsonl").exists(), "plan is a dry run");
+}
+
+#[test]
+fn a_fresh_init_polls_nothing_until_the_user_opts_in() {
+    let t = Tmp::new();
+    let d = t.join("fresh");
+    assert!(ks(&d, &["init"], NOW).status.success());
+    for f in ["discovery.yaml", "topics.yaml"] {
+        let text = fs::read_to_string(d.join(f)).unwrap();
+        assert!(!text.lines().any(|l| l.contains("google") && !l.trim_start().starts_with('#')), "{f} enables google");
+    }
+    let o = ks(&d, &["poll"], NOW);
+    assert!(o.status.success(), "{}", err(&o));
+    let v = json_out(&o);
+    assert!(v.to_string().contains("no provider enabled"), "the report says why nothing ran: {v}");
+    assert!(!d.join("provider-requests.log").exists(), "no provider was started");
+    assert_eq!(v["pages_used"].as_u64().unwrap_or(0), 0, "{v}");
 }
 
 #[test]

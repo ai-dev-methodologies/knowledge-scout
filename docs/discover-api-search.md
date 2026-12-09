@@ -60,7 +60,7 @@ What the client uses:
          timeout_secs: 20
    ```
 
-   Unknown keys are errors. A kind can be served by one provider only, so drop `google.search` from `kinds` (or remove the `google` provider) if the same channels should use Brave.
+   Unknown keys are errors. A kind can be served by one provider only, so enable only one provider per kind. A fresh `ks discover init` enables none: Brave is on only after you uncomment it here and add a `brave.search` channel to `topics.yaml`.
 4. Check: `ks discover providers --dir D` shows `key_present: true`, the endpoint (always the URL above), the queries used today and the last status.
 
 ## The caps
