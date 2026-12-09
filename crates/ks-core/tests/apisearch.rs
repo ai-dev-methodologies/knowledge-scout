@@ -256,7 +256,8 @@ fn other_failures_are_failed_and_never_echo_the_key() {
         _ => (200, vec![], "x".repeat(2 << 20)),
     });
     let mut p = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW);
-    for (i, want) in ["500", "not valid JSON", "redirect", "too large"].iter().enumerate() {
+    // a body over collect.max_bytes is refused on its content-length, before it is read
+    for (i, want) in ["500", "not valid JSON", "redirect", "too large: content-length"].iter().enumerate() {
         let r = p.poll(&req("q"));
         let (stop, detail) = r.stop.clone().unwrap_or_else(|| panic!("{i}: {r:?}"));
         assert_eq!(stop, Stop::Failed, "{i} {detail}");
@@ -595,4 +596,39 @@ fn freshness_ranges_are_real_dates_in_order_and_api_is_only_for_brave() {
     }
     assert!(DiscoveryConfig::parse(&y("freshness: 2026-12-01to2026-12-01")).is_ok());
     assert!(DiscoveryConfig::parse("providers:\n  x:\n    exec: [/usr/bin/true]\n    kinds: [medium.tag]\n    api: {count: 5}\n").is_err(), "api: on an exec provider");
+}
+
+#[test]
+fn a_rate_limit_reset_is_bounded_to_an_hour_whatever_the_api_says() {
+    for reset in ["999999999999", "9223372036854775807"] {
+        let t = Tmp::new();
+        let f = fake(move |_, _| (429, vec![("X-RateLimit-Reset", reset.to_string())], json!({"error": {"code": "RATE_LIMITED"}}).to_string()));
+        let key = t.key(0o600);
+        let r = provider(&t, cfg(&t, &f, key.clone()), HashSet::new(), NOW).poll(&req("q"));
+        assert_eq!(r.stop.map(|s| s.0), Some(Stop::RateLimited));
+        assert!(provider(&t, cfg(&t, &f, key.clone()), HashSet::new(), "2026-12-09T12:59:59Z").unavailable().is_some(), "{reset}: paused for the hour");
+        assert_eq!(provider(&t, cfg(&t, &f, key), HashSet::new(), "2026-12-09T13:00:01Z").unavailable(), None, "{reset}: never longer than an hour");
+    }
+}
+
+#[test]
+fn a_quota_answer_pauses_twelve_hours() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (429, vec![], json!({"error": {"code": "QUOTA_LIMITED"}}).to_string()));
+    let key = t.key(0o600);
+    provider(&t, cfg(&t, &f, key.clone()), HashSet::new(), NOW).poll(&req("q"));
+    let at = |now: &str| provider(&t, cfg(&t, &f, key.clone()), HashSet::new(), now).unavailable();
+    assert!(at("2026-12-09T23:59:00Z").is_some_and(|w| w.contains("2026-12-10T00:00:00Z")), "still paused just before 12 h");
+    assert_eq!(at("2026-12-10T00:00:01Z"), None);
+}
+
+#[test]
+fn an_error_body_over_64_kib_is_not_read() {
+    let t = Tmp::new();
+    // a quota code after 100 KiB of padding: never reached, so the answer is a plain 429
+    let body = json!({"pad": "x".repeat(100 << 10), "error": {"code": "QUOTA_LIMITED"}}).to_string();
+    let f = fake(move |_, _| (429, vec![], body.clone()));
+    let r = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW).poll(&req("q"));
+    let detail = r.stop.unwrap().1;
+    assert!(detail.contains("rate limited") && !detail.contains("QUOTA"), "{detail}");
 }
