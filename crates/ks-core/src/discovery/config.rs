@@ -237,8 +237,11 @@ impl ApiSearchConfig {
         }
         let f = &self.freshness;
         let range = regex::Regex::new(r"^\d{4}-\d{2}-\d{2}to\d{4}-\d{2}-\d{2}$").expect("static regex");
-        if !(matches!(f.as_str(), "pd" | "pw" | "pm" | "py") || range.is_match(f)) {
-            return Err(format!("api: freshness {f:?} must be pd, pw, pm, py or YYYY-MM-DDtoYYYY-MM-DD"));
+        let day = |d: &str| crate::discovery::clock::parse_ts(&format!("{d}T00:00:00Z"));
+        // a range of real dates, the first not after the second (the API would answer 422 to every query)
+        let real_range = range.is_match(f) && matches!((day(&f[..10]), day(&f[12..])), (Some(a), Some(b)) if a <= b);
+        if !(matches!(f.as_str(), "pd" | "pw" | "pm" | "py") || real_range) {
+            return Err(format!("api: freshness {f:?} must be pd, pw, pm, py or YYYY-MM-DDtoYYYY-MM-DD (real dates, the first not after the second)"));
         }
         if self.key_file.as_os_str().is_empty() {
             return Err("api: key_file must not be empty".into());
@@ -431,6 +434,9 @@ impl DiscoveryConfig {
                     let first = argv.first().map(String::as_str).unwrap_or("");
                     if first.is_empty() {
                         return Err(at("exec must start with an interpreter or a binary"));
+                    }
+                    if p.api.is_some() {
+                        return Err(at("api: is only for builtin: brave"));
                     }
                     if looks_like_script(first) {
                         return Err(at(&format!("exec[0] {first:?} is a script, which would run through its shebang; start exec with its interpreter, e.g. [python3, {first}]")));

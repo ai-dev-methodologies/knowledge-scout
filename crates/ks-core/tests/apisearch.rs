@@ -507,3 +507,92 @@ fn the_state_is_written_owner_only_and_never_through_a_symlink() {
     assert!(md.is_file());
     assert_eq!(md.permissions().mode() & 0o777, 0o600);
 }
+
+fn odd(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+}
+
+#[test]
+fn mapped_text_is_plain_and_bounded_and_dates_are_rfc3339_and_not_far_ahead() {
+    let t = Tmp::new();
+    let body = json!({"web": {"results": [
+        {"title": "&lt;script&gt;alert(1)&lt;/script&gt; T\u{1b}[31mRED\u{7}\u{202e}evil", "url": "https://a.example.com/1", "description": "&amp;lt;img src=x onerror=alert(1)&amp;gt; <b>bold</b>", "page_age": "2026-12-01"},
+        {"title": "x".repeat(5000), "url": "https://a.example.com/2", "description": "y".repeat(500_000), "page_age": "2026-12-01 08:00:00"},
+        {"title": "Far ahead", "url": "https://a.example.com/3", "page_age": "9999-12-31T00:00:00"},
+        {"title": "A few hours ahead", "url": "https://a.example.com/4", "page_age": "2026-12-09T20:00:00"}
+    ]}})
+    .to_string();
+    let f = fake(move |_, _| (200, vec![], body.clone()));
+    let r = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW).poll(&req("q"));
+    let it = &r.items;
+    assert_eq!(it.len(), 4, "{r:?}");
+    for i in it {
+        for s in [Some(&i.title), i.snippet.as_ref(), i.publication.as_ref()].into_iter().flatten() {
+            assert!(!s.contains('<') && !s.contains('>') && !s.chars().any(odd), "markup or control characters: {s:?}");
+        }
+    }
+    assert!(it[0].title.contains("evil") && it[0].snippet.as_deref().is_some_and(|s| s.contains("bold")), "{:?}", it[0]);
+    assert!(it[1].title.chars().count() <= 300 && it[1].snippet.as_ref().unwrap().chars().count() <= 1000, "bounded");
+    let dates: Vec<Option<&str>> = it.iter().map(|i| i.published_at.as_deref()).collect();
+    assert_eq!(dates, [Some("2026-12-01T00:00:00Z"), Some("2026-12-01T08:00:00Z"), None, Some("2026-12-09T20:00:00Z")]);
+}
+
+#[test]
+fn a_key_file_is_read_once_never_through_a_symlink_and_must_be_short() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (200, vec![], ok_body()));
+    let real = t.key(0o600);
+    let link = t.0.join("link.key");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let why = provider(&t, cfg(&t, &f, link), HashSet::new(), NOW).unavailable().expect("a symlink is refused");
+    assert!(why.needs_person && why.contains("symlink"), "{why}");
+    // a directory is not a key file
+    let dir = t.0.join("dir.key");
+    std::fs::create_dir(&dir).unwrap();
+    assert!(provider(&t, cfg(&t, &f, dir), HashSet::new(), NOW).unavailable().is_some_and(|w| w.contains("not a regular file")));
+    // one line of at most 256 characters
+    for (len, ok) in [(256, true), (257, false)] {
+        std::fs::write(&real, "k".repeat(len)).unwrap();
+        assert_eq!(provider(&t, cfg(&t, &f, real.clone()), HashSet::new(), NOW).unavailable().is_none(), ok, "{len}");
+    }
+    assert_eq!(f.log.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn api_error_details_are_never_stored_only_a_short_code() {
+    let lower = KEY.to_ascii_lowercase();
+    let enc = KEY.replace('-', "%2D");
+    let t = Tmp::new();
+    let (l2, e2) = (lower.clone(), enc.clone());
+    let f = fake(move |n, _| match n {
+        0 => (500, vec![], json!({"error": {"code": "INTERNAL", "detail": format!("token {l2}")}}).to_string()),
+        1 => (401, vec![], json!({"error": {"code": "SUBSCRIPTION_TOKEN_INVALID", "detail": format!("token {e2}")}}).to_string()),
+        _ => (422, vec![], json!({"error": {"code": format!("<b>{l2}</b>"), "detail": "x"}}).to_string()),
+    });
+    let key = t.key(0o600);
+    for want in ["INTERNAL", "SUBSCRIPTION_TOKEN_INVALID", "422"] {
+        let r = provider(&t, cfg(&t, &f, key.clone()), HashSet::new(), NOW).poll(&req("q"));
+        let text = all_text(&r, &t, &f);
+        assert!(r.stop.as_ref().unwrap().1.contains(want), "{r:?}");
+        assert!(!text.contains(&lower) && !text.contains(&enc) && !text.contains("<b>"), "{text}");
+    }
+}
+
+#[test]
+fn a_request_that_was_sent_counts_one_page_even_when_it_failed() {
+    let t = Tmp::new();
+    let f = fake(|_, _| (500, vec![], String::new()));
+    let r = provider(&t, cfg(&t, &f, t.key(0o600)), HashSet::new(), NOW).poll(&req("q"));
+    assert_eq!(r.stop.as_ref().map(|s| s.0), Some(Stop::Failed));
+    assert_eq!(r.end.map(|e| e.pages_used), Some(1), "the API counted it");
+}
+
+#[test]
+fn freshness_ranges_are_real_dates_in_order_and_api_is_only_for_brave() {
+    let y = |api: &str| format!("providers:\n  brave:\n    builtin: brave\n    kinds: [brave.search]\n    api: {{{api}}}\n");
+    for bad in ["freshness: 2026-99-99to0000-00-00", "freshness: 2026-12-08to2026-12-01", "freshness: 2026-02-30to2026-03-01"] {
+        assert!(DiscoveryConfig::parse(&y(bad)).is_err(), "{bad}");
+    }
+    assert!(DiscoveryConfig::parse(&y("freshness: 2026-12-01to2026-12-01")).is_ok());
+    assert!(DiscoveryConfig::parse("providers:\n  x:\n    exec: [/usr/bin/true]\n    kinds: [medium.tag]\n    api: {count: 5}\n").is_err(), "api: on an exec provider");
+}

@@ -36,6 +36,9 @@ const RATE_PAUSE_MAX: Ts = HOUR;
 /// Limits of the Brave `q` parameter (OpenAPI spec: 600 characters, 75 words).
 const QUERY_MAX_CHARS: usize = 600;
 const QUERY_MAX_WORDS: usize = 75;
+/// Longest title and snippet kept, in characters.
+const TITLE_MAX: usize = 300;
+const SNIPPET_MAX: usize = 1000;
 
 /// How an API says a request did not work.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,24 +77,37 @@ pub fn brave() -> Box<dyn ApiAdapter> {
 
 struct Brave;
 
-fn strip_tags(s: &str) -> String {
+/// Control, bidi and line-separator characters: shown as spaces.
+fn odd(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+}
+
+/// Untrusted text as one plain line of at most `max` characters. Entities are decoded once and tags removed after,
+/// so an encoded tag (`&lt;script&gt;`, `&amp;lt;img…`) never comes back as markup.
+fn plain(s: &str, max: usize) -> String {
+    let ent = regex::Regex::new(r"&(amp|lt|gt|quot|#x27|#39);").expect("static regex");
+    let decoded = ent.replace_all(s, |c: &regex::Captures| match &c[1] {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        _ => "'",
+    });
     let tags = regex::Regex::new(r"<[^>]*>").expect("static regex");
-    let t = tags.replace_all(s, "");
-    t.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#x27;", "'").replace("&#39;", "'").trim().to_string()
+    let t: String = tags.replace_all(&decoded, "").chars().map(|c| if odd(c) { ' ' } else { c }).collect();
+    t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
 
-fn text(v: &Value) -> Option<String> {
-    v.as_str().map(strip_tags).filter(|s| !s.is_empty())
+fn text(v: &Value, max: usize) -> Option<String> {
+    v.as_str().map(|s| plain(s, max)).filter(|s| !s.is_empty())
 }
 
-/// `page_age` is an ISO date-time; the documented examples carry no zone (UNVERIFIED: read as UTC). Anything that is not
-/// a date-time is dropped, never guessed.
+/// `page_age` is an ISO date-time; the documented examples carry no zone (UNVERIFIED: read as UTC). A date alone is
+/// its midnight UTC. Stored as RFC 3339 UTC; anything else is dropped, never guessed.
 fn iso(s: &str) -> Option<String> {
-    if parse_ts(s).is_some() {
-        return Some(s.to_string());
-    }
-    let z = format!("{s}Z");
-    parse_ts(&z).map(|_| z)
+    let s = s.trim();
+    let t = parse_ts(s).or_else(|| parse_ts(&format!("{s}Z"))).or_else(|| if s.len() == 10 { parse_ts(&format!("{s}T00:00:00Z")) } else { None })?;
+    Some(format_ts(t))
 }
 
 impl ApiAdapter for Brave {
@@ -122,21 +138,21 @@ impl ApiAdapter for Brave {
             let Some(url) = r["url"].as_str().filter(|u| super::canonical::canonical_url(u).is_some()) else { continue };
             out.push(PollItem {
                 url: url.to_string(),
-                title: text(&r["title"]).unwrap_or_default(),
-                snippet: text(&r["description"]),
+                title: text(&r["title"], TITLE_MAX).unwrap_or_default(),
+                snippet: text(&r["description"], SNIPPET_MAX),
                 published_at: r["page_age"].as_str().and_then(iso),
                 // web results carry no author. `profile.name` names the site (UNVERIFIED as a publication name)
                 author: None,
-                publication: text(&r["profile"]["name"]),
+                publication: text(&r["profile"]["name"], TITLE_MAX),
                 ..PollItem::default()
             });
         }
         Some(out)
     }
     fn classify(&self, status: u16, body: &Value, reset_secs: Option<Ts>) -> Failure {
-        let code = body["error"]["code"].as_str().unwrap_or("");
-        let detail = body["error"]["detail"].as_str().unwrap_or("");
-        let said = if detail.is_empty() { code.to_string() } else { format!("{code}: {detail}") };
+        // only a short code is kept: the API's free-text detail may echo the key in any form, so it is never stored
+        let code = body["error"]["code"].as_str().filter(|c| (1..=40).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')).unwrap_or("");
+        let said = code.to_string();
         match (status, code) {
             (401 | 403, _) => {
                 Failure::Blocked(format!("HTTP {status}: check the key (is it valid, active and allowed for Web Search?){}", if said.is_empty() { String::new() } else { format!(" [{said}]") }))
@@ -191,22 +207,33 @@ impl KeyIssue {
 
 /// Read the key: the file must exist, be a regular file with no group or other permissions (0600), and hold one
 /// printable-ASCII line. The messages name the file, never its content.
+///
+/// The file is opened once, never through a symlink and without blocking (a FIFO), and the checks are made on the open
+/// file, which is the one read: nothing can be swapped in between. It must belong to the user ks runs as.
 pub fn load_key(path: &Path) -> Result<String, KeyIssue> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let p = expand_home(path);
     let shown = p.display().to_string();
-    let md = match std::fs::metadata(&p) {
-        Ok(m) => m,
+    let f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&p) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(KeyIssue::Missing(format!("no key: {shown} does not exist"))),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(KeyIssue::Refused(format!("key file {shown} is a symlink; set key_file to the file itself"))),
         Err(e) => return Err(KeyIssue::Refused(format!("key file {shown} cannot be read ({})", e.kind()))),
     };
+    let md = f.metadata().map_err(|e| KeyIssue::Refused(format!("key file {shown} cannot be read ({})", e.kind())))?;
     if !md.is_file() {
         return Err(KeyIssue::Refused(format!("key file {shown} is not a regular file")));
+    }
+    if md.uid() != unsafe { libc::geteuid() } {
+        return Err(KeyIssue::Refused(format!("key file {shown} belongs to another user")));
     }
     let mode = md.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
         return Err(KeyIssue::Refused(format!("key file {shown} has mode {mode:04o}; it must be 0600 (chmod 600 {shown})")));
     }
-    let raw = std::fs::read_to_string(&p).map_err(|e| KeyIssue::Refused(format!("key file {shown} cannot be read ({})", e.kind())))?;
+    let mut raw = String::new();
+    f.take(4096).read_to_string(&mut raw).map_err(|e| KeyIssue::Refused(format!("key file {shown} cannot be read ({})", e.kind())))?;
     let key = raw.trim();
     if key.is_empty() {
         return Err(KeyIssue::Missing(format!("no key: {shown} is empty")));
@@ -352,6 +379,11 @@ impl ApiSearchProvider {
         PollResult { items: vec![], end: None, stop: Some((stop, detail)) }
     }
 
+    /// A stop after the request went out: the API counted it, so it uses one page of the budget.
+    fn sent_stop(stop: Stop, detail: String) -> PollResult {
+        PollResult { items: vec![], end: Some(PollEnd { pages_used: 1, marker: None, reached_marker: false, status: stop.as_str().into(), detail: None }), stop: Some((stop, detail)) }
+    }
+
     /// Remember how the booked request ended, in the state read for its booking (the lock is held), and settle it.
     /// `Err`: the note could not be saved; the booking stays unsettled on disk, so the provider waits (fail closed).
     fn record(&self, st: &mut StateFile, status: String, retry_after: Option<Ts>) -> Result<(), String> {
@@ -476,7 +508,13 @@ impl Provider for ApiSearchProvider {
         let lost = |r: Result<(), String>| r.err().map(|m| format!(" (this outcome cannot be saved: {m}; the next runs wait as after a quota answer)")).unwrap_or_default();
         match self.send(&key, query) {
             Ok(body) => match self.adapter.items(&body) {
-                Some(items) => {
+                Some(mut items) => {
+                    // a date more than a day ahead is not a date this page has
+                    for i in &mut items {
+                        if i.published_at.as_deref().and_then(parse_ts).is_some_and(|p| p > now + DAY) {
+                            i.published_at = None;
+                        }
+                    }
                     let note = lost(self.record(&mut st, format!("ok ({} items)", items.len()), None));
                     let reached = items.iter().any(|i| super::canonical::canonical_url(&i.url).is_some_and(|c| self.ctx.seen.contains(&super::canonical::candidate_id(&c))));
                     // no position marker: results come by relevance, and a new one may rank below last time's top result
@@ -485,23 +523,23 @@ impl Provider for ApiSearchProvider {
                 }
                 None => {
                     let note = lost(self.record(&mut st, "failed: unexpected response shape".into(), None));
-                    Self::stop(Stop::Failed, format!("unexpected response shape (UNVERIFIED field names changed?){note}"))
+                    Self::sent_stop(Stop::Failed, format!("unexpected response shape (UNVERIFIED field names changed?){note}"))
                 }
             },
             Err(Failure::RetryLater { secs, note }) => {
                 let detail = scrub(format!("retry later: {note}"));
                 let lost = lost(self.record(&mut st, format!("rate_limited: {detail}"), Some((self.ctx.clock)() + secs)));
-                Self::stop(Stop::RateLimited, format!("{detail}{lost}"))
+                Self::sent_stop(Stop::RateLimited, format!("{detail}{lost}"))
             }
             Err(Failure::Blocked(note)) => {
                 let detail = scrub(note);
                 let lost = lost(self.record(&mut st, format!("blocked: {detail}"), None));
-                Self::stop(Stop::Blocked, format!("{detail}{lost}"))
+                Self::sent_stop(Stop::Blocked, format!("{detail}{lost}"))
             }
             Err(Failure::Failed(note)) => {
                 let detail = scrub(note);
                 let lost = lost(self.record(&mut st, format!("failed: {detail}"), None));
-                Self::stop(Stop::Failed, format!("{detail}{lost}"))
+                Self::sent_stop(Stop::Failed, format!("{detail}{lost}"))
             }
         }
     }

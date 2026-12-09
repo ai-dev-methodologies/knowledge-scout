@@ -43,7 +43,7 @@ What the client uses:
    chmod 600 ~/.ks/keys/brave-search.key
    ```
 
-   A key file with any group or other permission is **refused**. The provider sends nothing and is reported `blocked` (`ks discover poll` exits 3) until you `chmod 600` it. The key is never printed, logged, or stored anywhere else.
+   A key file with any group or other permission, a symlink, or a file owned by another user is **refused**. ks opens the file once and checks the open file, which is the file it reads. The provider sends nothing and is reported `blocked` (`ks discover poll` exits 3) until you `chmod 600` it. The key is never printed, logged, or stored anywhere else.
 3. Add the provider to `discovery.yaml` and a channel of kind `brave.search` (the channel arg is the query, with the usual operators such as `site:medium.com`):
 
    ```yaml
@@ -82,11 +82,13 @@ What the client uses:
 | `401`, `403` | `blocked`: "check the key"; `ks discover poll` exits 3 |
 | redirect, bad JSON, too large, `5xx`, timeout | `failed` |
 
+A request that went out costs one page of the day's discovery budget whatever its answer, because the API counted it. Only the API's short `error.code` (for example `RATE_LIMITED`) is kept in notes. Its free-text `detail` is never printed or stored, since it could echo the key in a changed form.
+
 A skip is not a poll: it writes no `polls.jsonl` row, so the channel's statistics are untouched. This covers every case where nothing was sent, including those reported `blocked`. A skip also costs other providers nothing. The cycle asks every provider whether it can poll before it plans. The channels of a provider that cannot poll (no key, a cap, a pause) take no pages from the day's budget and no `--max-channels` slot, so the other providers' channels are planned as if they were not there. The same holds for a provider that reaches its cap or stops during the run: its remaining channels hand their pages to the next channel that fits. `ks discover plan` shows such channels with `skipped: <why>`.
 
 ## What is sent
 
-One HTTPS request per poll to `api.search.brave.com` and nowhere else: the channel's query, `count`, `freshness`, and your key in `X-Subscription-Token`. Nothing from your cards or topics goes along. The endpoint is fixed: exactly `https://api.search.brave.com/res/v1/web/search` (scheme, host, default port and path). `discovery.yaml` has no endpoint key, and `collect.allow_http` does not apply to it. Only the test suite points a provider at a fake API on `127.0.0.1`, through the environment variable `KS_TEST_BRAVE_ENDPOINT`, which must carry the same path. Never set that variable outside tests. `ks discover providers` shows the endpoint in effect; redirects are never followed (so the key cannot be sent elsewhere); proxies are ignored; the host's addresses go through the same public-address guard as `ks collect`; responses are capped at `collect.max_bytes`. Every message ks prints or stores is scrubbed of the key, and the tests check this.
+One HTTPS request per poll to `api.search.brave.com` and nowhere else: the channel's query, `count`, `freshness`, and your key in `X-Subscription-Token`. Nothing from your cards or topics goes along. The endpoint is fixed: exactly `https://api.search.brave.com/res/v1/web/search` (scheme, host, default port and path). `discovery.yaml` has no endpoint key, and `collect.allow_http` does not apply to it. Only the test suite points a provider at a fake API on `127.0.0.1`, through the environment variable `KS_TEST_BRAVE_ENDPOINT`, which must carry the same path. Never set that variable outside tests. `ks discover providers` shows the endpoint in effect; redirects are never followed (so the key cannot be sent elsewhere); proxies are ignored; the host's addresses go through the same public-address guard as `ks collect`; responses are capped at `collect.max_bytes`. Every message ks prints or stores is scrubbed of the key, and the tests check this. The API's free-text error details are never kept (see above).
 
 The titles and snippets that come back are untrusted web text: ks treats them as data, as with every provider.
 
@@ -94,11 +96,13 @@ The titles and snippets that come back are untrusted web text: ks treats them as
 
 | Item field | From |
 |---|---|
-| `url`, `title` | `url`, `title` (HTML tags removed) |
+| `url`, `title` | `url`, `title` |
 | `snippet` | `description` |
-| `published_at` | `page_age`, when it is a date-time |
+| `published_at` | `page_age` as RFC 3339 UTC (a date alone is its midnight); null when it is not a date, or more than a day ahead |
 | `publication` | `profile.name`, when present |
 | `author` | always null |
+
+Titles, snippets and publication names become plain single lines. Entities are decoded once and HTML tags removed after that, so an encoded tag never turns back into markup. Control and bidi characters become spaces, and the text is cut to 300 characters (title, publication) or 1000 (snippet).
 
 Results are not cut at a position marker (a search ranks by relevance); URLs already known are dropped as duplicates, and a known URL among the results sets `reached_marker`.
 

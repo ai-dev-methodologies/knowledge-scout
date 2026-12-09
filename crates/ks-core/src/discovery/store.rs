@@ -74,11 +74,11 @@ impl Dir {
     pub fn polls(&self) -> PathBuf {
         self.0.join("polls.jsonl")
     }
-    /// `flock`ed by every command that writes, so two runs never interleave their rows.
     /// What the API search providers asked today and how they last ended (`discovery::apisearch`).
     pub fn api_search_state(&self) -> PathBuf {
         self.0.join("api-search-state.json")
     }
+    /// `flock`ed by every command that writes, so two runs never interleave their rows.
     pub fn lock_file(&self) -> PathBuf {
         self.0.join(".lock")
     }
