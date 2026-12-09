@@ -4,10 +4,6 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-### Added
-- `ks discover`: an API search provider family with a first adapter, `brave` (channel kind `brave.search`, `builtin: brave` in `discovery.yaml`). It calls the Brave Search Web Search API with your key, so discovery runs unattended with no browser and no CAPTCHA. The `api:` block sets `key_file` (default `~/.ks/keys/brave-search.key`, mode 0600 or it is refused, never logged), `per_day` and `per_hour` caps that persist across runs in `api-search-state.json`, `freshness`, `count` and `timeout_secs`. Results become candidates with title, snippet, `published_at` and publication when the API gives them (author is never invented). A missing or refused key skips the poll with a note instead of failing; 429 and quota answers are `rate_limited` with a retry-later pause; 401 and 403 are `blocked` ("check the key"). Requests go over HTTPS to the API host only, never follow redirects, and no message carries the key. A provider can now report `unavailable()`, which skips its channels without penalising them.
-- `ks discover providers --dir D`: each provider's state (key present yes/no, queries used today and this hour against the caps, last status, pause), without any secret. See [docs/discover-api-search.md](docs/discover-api-search.md).
-
 ## [0.4.0] - 2026-12-09
 
 ### Added
@@ -24,6 +20,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 #### Collect
 - `ks collect run --dir D [--max N] [--dry-run]`, `ks collect fetch <url> --dir D` and `ks collect status --dir D`: the collection engine. It takes pending rows from `queue.jsonl` (highest priority first) and fetches them with the built-in `http` fetcher or an `exec` plugin chosen by host pattern in a new `collect:` section of `discovery.yaml`. The built-in fetcher uses HTTPS only, reads robots.txt per host (a disallowed URL is a recorded skip and is never requested), keeps a persistent per-host rate limit (interval with jitter, hourly and daily caps, exponential backoff after 429/403/challenge pages, then a resumable stop), refuses non-public addresses (every resolved address of the URL and of each redirect hop is checked), caps redirects, size and content type, and writes `<out>/<topic>/<id>.md` with front matter and the main content as Markdown. Results go to `fetch-events.jsonl` as in contract §10; a robots.txt refusal is a terminal `skipped` event with a required `reason` (not `failed`), and `ks discover` folds `skipped` into the queue without counting it as a failure or a reject. The `exec` protocol (one JSON request on stdin, one JSON result on stdout, exit 3 and 4 as stops) lets an external fetcher serve hosts that need a login. See [docs/collect.md](docs/collect.md).
 - New dependencies: `ureq` (rustls only; an HTTPS client) and `scraper` (already used by `ks-browser`) in `ks-core`.
+
+#### API search
+- `ks discover`: an API search provider family with a first adapter, `brave` (channel kind `brave.search`, `builtin: brave` in `discovery.yaml`). It calls the Brave Search Web Search API with your key, so discovery runs unattended with no browser and no CAPTCHA. The `api:` block sets `key_file` (default `~/.ks/keys/brave-search.key`, mode 0600 or it is refused, never logged), `per_day` and `per_hour` caps that persist across runs in `api-search-state.json`, `freshness`, `count` and `timeout_secs`. Results become candidates with title, snippet, `published_at` and publication when the API gives them (author is never invented). A missing or refused key skips the poll with a note instead of failing; 429 and quota answers are `rate_limited` with a retry-later pause; 401 and 403 are `blocked` ("check the key"). Requests go over HTTPS to the API host only, never follow redirects, and no message carries the key. A provider can now report `unavailable()`, which skips its channels without penalising them.
+- `ks discover providers --dir D`: each provider's state (key present yes/no, queries used today and this hour against the caps, last status, pause), without any secret. See [docs/discover-api-search.md](docs/discover-api-search.md).
 
 ### Changed
 
