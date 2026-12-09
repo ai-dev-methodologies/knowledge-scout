@@ -6,7 +6,7 @@
 
 knowledge-scout는 개인이나 작은 팀이 쓰는 Redis 기반 지식 검색 시스템입니다. 좋은 기술 글은 읽는 속도보다 빨리 쌓입니다. 남길 만한 글을 고르면 한 편마다 지식 카드가 됩니다. 읽었든 아직 못 읽었든 카드는 검색 대상입니다. 설계를 시작하면 지금 하는 일과 이어진 카드를 찾아 근거로 내놓습니다.
 
-엔진인 이 저장소는 공개합니다. 지식 카드와 원문은 각자의 비공개 디렉터리에 둡니다. 0.3.0 버전은 릴리스를 마쳤고 macOS에서 동작합니다. 그 뒤 이 브랜치에서 `ks eval`, 버전이 붙는 색인 빌드, `ks discover`, `ks collect`를 더했습니다([CHANGELOG.md](CHANGELOG.md)의 Unreleased). [써 보기](#써-보기)의 공개 샘플(카드 17장)로 바로 돌려 볼 수 있습니다.
+엔진인 이 저장소는 공개합니다. 지식 카드와 원문은 각자의 비공개 디렉터리에 둡니다. 0.4.0 버전은 macOS에서 동작합니다. 0.3.0 이후 `ks eval`, 버전이 붙는 색인 빌드, `ks discover`, `ks collect`를 더했습니다([CHANGELOG.md](CHANGELOG.md), 릴리스 노트는 [docs/release-notes/0.4.0.md](docs/release-notes/0.4.0.md)). [써 보기](#써-보기)의 공개 샘플(카드 17장)로 바로 돌려 볼 수 있습니다.
 
 <!-- s:concept -->
 ## 핵심 개념과 임팩트
@@ -66,7 +66,7 @@ flowchart TB
 
 <!-- s:status -->
 ## 성과와 현재 위치
-0.3.0 버전에는 `ks search`(Redis가 어휘 용어와 글자로 찾고 모델은 쓰지 않음)와 Claude Code 플러그인(`/ks:search` `/ks:add` `/ks:research`)이 들어 있습니다. API 키로 쓰는 검색 전용 원격 MCP 서버와 수집 큐, 공개 샘플도 있습니다. 데모 단계의 실험 랭커 `ks fusion`도 이 버전에 들어갔습니다. 릴리스 뒤 작업(Unreleased)은 `ks eval`, 검증 관문과 무중단 색인 빌드, `ks discover`, `ks collect`입니다. macOS에서 Redis 8과 함께 동작합니다. 제 환경은 맥북 한 대에서 Redis와 MCP 서버를 돌리는 구성입니다. 워크스페이스 테스트 591개가 macOS에서 통과합니다. Linux는 CI 테스트를 통과하지만 실사용은 확인하지 못했습니다. Windows는 지원하지 않습니다. `ks export --scope team`과 `FT.HYBRID`는 백로그에 있습니다. 변경 내역은 [CHANGELOG.md](CHANGELOG.md)(영문)를 보세요.
+0.4.0 버전에는 `ks search`(Redis가 어휘 용어와 글자로 찾고 모델은 쓰지 않음)와 Claude Code 플러그인(`/ks:search` `/ks:add` `/ks:research`)이 들어 있습니다. API 키로 쓰는 검색 전용 원격 MCP 서버와 수집 큐, 공개 샘플도 있습니다. 데모 단계의 실험 랭커 `ks fusion`도 있습니다(0.3.0에서 추가). 0.3.0 이후 더한 것은 `ks eval`, 검증 관문과 무중단 색인 빌드, `ks discover`, `ks collect`입니다. macOS에서 Redis 8과 함께 동작합니다. 제 환경은 맥북 한 대에서 Redis와 MCP 서버를 돌리는 구성입니다. 워크스페이스 테스트 592개가 macOS에서 통과합니다(Redis가 필요한 테스트는 KS_TEST_REDIS_URL이 설정된 곳에서만 돕니다). Linux는 CI 테스트를 통과하지만 실사용은 확인하지 못했습니다. Windows는 지원하지 않습니다. `ks export --scope team`과 `FT.HYBRID`는 백로그에 있습니다. 변경 내역은 [CHANGELOG.md](CHANGELOG.md)(영문)를 보세요.
 
 ### 검색 품질은 다시 잴 수 있습니다
 `ks eval`은 등급을 매긴 골든 질의 파일로 순위를 채점합니다. 질의마다 recall@k, MRR, nDCG@10을 출력하고 평균(macro)도 냅니다. 평균 지표가 기준선(baseline)보다 0.02 넘게 떨어지면 종료 코드 1로 끝납니다. 공개 샘플에는 골든 질의 40개와 커밋해 둔 기준선이 있습니다. 질의는 영어·한국어·제목·개념·용어 여러 개·헷갈리는 오답·언어를 건너는 경우로 나뉩니다. `ks search`의 기준선은 recall@10 0.950, MRR 0.950, nDCG@10 0.950입니다([BASELINE.md](examples/sample-data/BASELINE.md)). 약한 곳은 언어를 건너는 질의입니다. 영어 질의로 한국어 카드를 찾는 3건 가운데 1건만 찾았습니다. CI의 `eval` 작업이 푸시마다 이 비교를 돌립니다. 후퇴하면 실패합니다. 카드가 17장뿐이라 이 값은 큰 모음에서의 품질이 아닙니다. 순위를 바꿀 때 울리는 경보로 읽어 주세요. 지표의 정의와 기준선 갱신법은 [docs/eval.md](docs/eval.md)(영문)에 있습니다. 내 색인이 들어 있지 않은 Redis에서 직접 돌려 볼 수 있습니다.

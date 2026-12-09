@@ -4,25 +4,46 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 ### Added
+
+#### Index lifecycle and eval
 - `ks card import --strict` and `ks index rebuild --strict`: exit 1 when any card is excluded by the validation gate (below). `rebuild --strict` writes nothing to Redis.
 - `ks eval --golden <file> [--k 10] [--format text|json|markdown] [--baseline <file>] [--tolerance 0.02]`: recall@k, MRR and nDCG@10 per query and as a macro average (also by query type), plus latency p50/p95. With `--baseline` it lists the queries that got worse and exits 1 when a macro metric fell by more than the tolerance. `--engine fusion|both` scores `ks fusion` on the same golden file and compares the two, and skips with a message when there is no fusion index. See [docs/eval.md](docs/eval.md).
 - The sample pool's golden set grows from 10 to 40 queries (title, concept, Korean, English, multi-term, hard-negative and cross-lingual) with graded labels. Every label carries a phrase quoted from the card, and a test checks the quote is in the card. `examples/sample-data/baseline.json` and `BASELINE.md` hold the current scores.
 - A CI job `eval` builds the sample index in the CI Redis and fails when `ks eval` finds a regression against the committed baseline.
+
+#### Discovery
 - `ks discover init|plan|poll|review|decide|queue|stats`: a selection stage that decides what to collect next. A topic gives channels; each cycle plans which channels are worth their page cost (`V_c`, within a daily page budget), polls them incrementally up to the last article seen, drops duplicates and known articles, and scores the rest as `S = R · F · N · P` (relevance, freshness, novelty measured with the `ks search` engine against your cards, source prior). Scores above `tau_hi` are accepted, scores below `tau_lo` rejected, and the band between goes to a numbered digest capped per day (10 by default) that you answer in one line with `ks discover decide`. Audit samples of the automatic decisions move `tau_hi` toward a precision target (0.9), and accepted articles enter a priority queue (`w_t · S`) for a collector (`ks collect`, below, or one you run yourself), which reports back through `fetch-events.jsonl`. The built-in provider searches Google through the browser daemon; other sources run as an external program that speaks a JSON-lines protocol. All state is files in one directory, and no step needs a model. See [ARCHITECTURE.md](ARCHITECTURE.md#11-discovery).
 
-- `ks collect run --dir D [--max N] [--dry-run]`, `ks collect fetch <url> --dir D` and `ks collect status --dir D`: the collection engine. It takes pending rows from `queue.jsonl` (highest priority first) and fetches them with the built-in `http` fetcher or an `exec` plugin chosen by host pattern in a new `collect:` section of `discovery.yaml`. The built-in fetcher uses HTTPS only, reads robots.txt per host (a disallowed URL is a recorded skip and is never requested), keeps a persistent per-host rate limit (interval with jitter, hourly and daily caps, exponential backoff after 429/403/challenge pages, then a resumable stop), refuses non-public addresses (every resolved address of the URL and of each redirect hop is checked), caps redirects, size and content type, and writes `<out>/<topic>/<id>.md` with front matter and the main content as Markdown. Results go to `fetch-events.jsonl` as in contract v1. The `exec` protocol (one JSON request on stdin, one JSON result on stdout, exit 3 and 4 as stops) lets an external fetcher serve hosts that need a login. See [docs/collect.md](docs/collect.md).
+#### Collect
+- `ks collect run --dir D [--max N] [--dry-run]`, `ks collect fetch <url> --dir D` and `ks collect status --dir D`: the collection engine. It takes pending rows from `queue.jsonl` (highest priority first) and fetches them with the built-in `http` fetcher or an `exec` plugin chosen by host pattern in a new `collect:` section of `discovery.yaml`. The built-in fetcher uses HTTPS only, reads robots.txt per host (a disallowed URL is a recorded skip and is never requested), keeps a persistent per-host rate limit (interval with jitter, hourly and daily caps, exponential backoff after 429/403/challenge pages, then a resumable stop), refuses non-public addresses (every resolved address of the URL and of each redirect hop is checked), caps redirects, size and content type, and writes `<out>/<topic>/<id>.md` with front matter and the main content as Markdown. Results go to `fetch-events.jsonl` as in contract §10; a robots.txt refusal is a terminal `skipped` event with a required `reason` (not `failed`), and `ks discover` folds `skipped` into the queue without counting it as a failure or a reject. The `exec` protocol (one JSON request on stdin, one JSON result on stdout, exit 3 and 4 as stops) lets an external fetcher serve hosts that need a login. See [docs/collect.md](docs/collect.md).
 - New dependencies: `ureq` (rustls only; an HTTPS client) and `scraper` (already used by `ks-browser`) in `ks-core`.
 
 ### Changed
+
+#### Ranking
 - Search ranking (`ks search`, `ks_search`, and the novelty score of `ks discover`): cards are ordered by a BM25-style score (IDF of each matched term and query word, saturated word counts, title occurrences weighted 1.5) instead of matched-term count first. An exact title no longer loses to cards that only share one vocabulary term. Query words that spell a multi-word vocabulary term resolve to it (`claude code` -> `claude-code`), and Korean particles are stripped from query words (`Redis로` -> `redis`). Explicit `terms` are used as given, and the score of a card is multiplied by the share of them it matched (by term or by text), so one term that a card both carries and spells does not outweigh three distinct terms. The sample baseline improves (MRR 0.9333 -> 0.9500, nDCG@10 0.9375 -> 0.9500).
 - Search latency: a query word in more than a tenth of the searchable cards (and more than 1,000 of them) no longer makes a card a candidate by itself; it still adds to the score. The Redis backend counts such words in one round trip instead of fetching their cards. A word that is only a Korean particle (`에서는` -> `에서`) is dropped. On a 17,475-card pool, query texts went from p50 about 300 ms to about 115 ms.
+
+#### Index lifecycle
 - Validation gate: `ks card import` and `ks index rebuild` check every card with the `ks card validate` rules before anything is written. Import reports invalid cards under `invalid` and writes nothing for them; rebuild lists excluded files under `excluded` (`path`, `kind`, `errors`) and prints a summary on stderr. By default both exit 0; `--strict` turns exclusions into exit 1.
 - One bad card file no longer blocks a rebuild: an unreadable or unparsable file is excluded (`kind` `unreadable` or `unparsable`) and the other cards are indexed, so search is never refused because of a single file.
 - Duplicate card ids (the same source filed under two topics): the first file in sorted path order is served, the other is reported (`kind` `duplicate`; `ks card validate` exits 1). Search and `ks_get` apply the same rule, so `ks_get` returns the card search ranked; before, the index kept the last copy and `ks_get` returned the first. Import no longer writes a second card with an id another topic already holds.
 - Zero-downtime rebuild: `ks index rebuild` writes a new index (`<prefix>idx:v2:<ms>-<rand>` over `<prefix>doc:v2:<same>:<id>`), checks its document count against the cards written, then switches the meta to it in one atomic step and drops the older builds. A rebuild that fails before the switch (including the count check) removes its own build and exits non-zero while the previous index keeps serving. Concurrent rebuilds stay excluded by the existing lock with a TTL.
 - Index schema version 2. Search and `ks_get` refuse an index built for another schema version (such as one built by ks 0.3.0) with a "run `ks index rebuild`" message; the next rebuild removes the old `<prefix>idx` and `<prefix>card:*` keys.
+
+#### Eval
 - The golden query format (`examples/sample-data/queries.json`) gains `type`, `partial` (grade 1 labels), `evidence` and `decoy`. `top` is asserted only for the queries that carry it. G05's second card is now a `partial` label.
+
+### Fixed
+- `ks collect` (adversarial review, findings H1-H3, M1-M7, L1-L6): a robots.txt over 500 KiB keeps the rules of its first 500 KiB; an unreachable robots.txt or a transport error defers the host without a terminal event; a 403, a cap or a backoff stops only that host, not the run; only public addresses are fetched, on the first URL and every redirect hop; robots.txt groups and paths follow RFC 9309; challenge detection no longer fires on articles about CAPTCHAs; an exec plugin may only report its `out_path`; a redirect into a plugin's host goes to that plugin; script and style text no longer leaks into extracted cells; a booking that cannot be saved sends no request; a forward clock jump no longer blocks a host.
+- `ks discover`: a run killed between its appends no longer strands auto-accepted candidates; a line cut short no longer stops every command, and damage in `fetch-events.jsonl` never does; a provider poll is bounded by its timeout even when a helper holds its output; novelty compares with the most similar of the top 20 cards; a "lower τ_hi" calibration step never raises it.
+- `ks eval` refuses a baseline that would gate nothing; `ks fusion` builds from the validated pool; the index sweep and staged meta are fenced with the lock token.
+
+### Internal
+- CI `lint` job: `cargo fmt --check` and `cargo clippy -D warnings` on a pinned Rust toolchain. The workspace was formatted and every clippy warning fixed without behavior change.
 
 ## [0.3.0] - 2026-11-17
 
@@ -67,6 +88,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Per-event procedure documents for human-intervention events, and a pre-push hook
 - `FT.HYBRID` (keyword + vector hybrid search in one Redis query): backlog, to be provided later. See [docs/SEARCH-AND-RAG.md](docs/SEARCH-AND-RAG.md).
 
+[0.4.0]: https://github.com/ai-dev-methodologies/knowledge-scout/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ai-dev-methodologies/knowledge-scout/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ai-dev-methodologies/knowledge-scout/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ai-dev-methodologies/knowledge-scout/releases/tag/v0.1.0

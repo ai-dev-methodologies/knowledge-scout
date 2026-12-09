@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "ks-browser"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "scraper",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "ks-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "ks-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hex",
  "libc",
