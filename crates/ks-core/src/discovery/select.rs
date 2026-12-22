@@ -49,6 +49,10 @@ struct Fresh<'a> {
     canonical: String,
     item: &'a PollItem,
     topic: &'a Topic,
+    /// The other topics whose hard filters it passes (`selection.best_topic`).
+    others: Vec<&'a Topic>,
+    /// The topic of the channel that listed it, when the article was filed under another one.
+    listed_under: Option<&'a str>,
     channels: Vec<String>,
     verdict: Verdict,
 }
@@ -101,6 +105,50 @@ fn evidence(st: &State, cfg: &SelectionConfig) -> Evidence {
         ev.exemplars.insert(topic, v.into_iter().take(cfg.exemplar_terms).map(|(w, _)| w).collect());
     }
     ev
+}
+
+/// Files each article under the topic it matches best. Every topic is measured on one corpus (all candidates plus this
+/// batch), so the values compare; a tie, or no match at all, keeps the topic whose channel listed the article.
+fn assign_topics(st: &State, fresh: &mut [Fresh], ev: &Evidence, cfg: &SelectionConfig, now: Ts) {
+    let mut docs: Vec<Doc> = st.candidates.values().map(doc_of_candidate).collect();
+    docs.extend(fresh.iter().map(|f| doc_of(f.item)));
+    let docs: Vec<&Doc> = docs.iter().collect();
+    let mut profiles: HashMap<&str, (Profile, Corpus)> = HashMap::new();
+    for f in fresh.iter_mut().filter(|f| !f.others.is_empty()) {
+        let doc = doc_of(f.item);
+        let age = age_days(f.item, now);
+        let mut match_of = |t: &Topic, id| {
+            let (profile, corpus) = profiles.entry(id).or_insert_with(|| {
+                let p = Profile::new(t, ev.exemplars.get(&t.id).map_or(&[][..], Vec::as_slice), cfg.exemplar_weight);
+                let c = Corpus::build(&p, &docs, cfg.background_docs);
+                (p, c)
+            });
+            let r = relevance(bm25(profile, &doc, corpus, cfg.bm25_k1, cfg.bm25_b), cfg.bm25_saturation);
+            // R · F, the part of S that depends on the topic: a short half-life must not take an article only to reject it
+            r * age.map_or(1.0, |a| freshness(Some(a), t.half_life_days, cfg.unknown_age_days))
+        };
+        let listed = f.topic;
+        let mut best = if f.verdict == Verdict::Pass { match_of(listed, listed.id.as_str()) } else { 0.0 };
+        for &t in &f.others {
+            let m = match_of(t, t.id.as_str());
+            if m > best {
+                best = m;
+                f.topic = t;
+            }
+        }
+        if f.topic.id != listed.id {
+            f.listed_under = Some(&listed.id);
+            f.verdict = Verdict::Pass;
+        }
+    }
+}
+
+fn doc_of_candidate(c: &CandidateRow) -> Doc {
+    Doc::of(&c.title, c.subtitle.as_deref().unwrap_or(""), &c.tags, c.snippet.as_deref().unwrap_or(""))
+}
+
+fn age_days(item: &PollItem, now: Ts) -> Option<f64> {
+    item.published_at.as_deref().and_then(State::ts).map(|t| (now - t) as f64 / DAY as f64)
 }
 
 fn doc_of(item: &PollItem) -> Doc {
@@ -162,22 +210,24 @@ pub fn select(st: &State, incoming: &[Incoming], novelty_index: &mut dyn Novelty
             *out.dropped.entry(why).or_default() += 1;
             continue;
         }
+        let others = if cfg.best_topic { st.topics.topics.iter().filter(|t| t.id != topic.id && hard_filter(&inc.item, &canonical, &id, t, &known, now) == Verdict::Pass).collect() } else { vec![] };
         known.insert(&id, &inc.item.title);
         *out.new_per_channel.entry(inc.channel.clone()).or_default() += 1;
-        fresh.push(Fresh { id, canonical, item: &inc.item, topic, channels: vec![inc.channel.clone()], verdict });
+        fresh.push(Fresh { id, canonical, item: &inc.item, topic, others, listed_under: None, channels: vec![inc.channel.clone()], verdict });
     }
 
-    // 2. what people decided so far, and one BM25 corpus per topic (earlier candidates plus this batch)
+    // 2. what people decided so far, and the BM25 corpus (earlier candidates plus this batch; per topic without best_topic)
     let ev = evidence(st, cfg);
+    assign_topics(st, &mut fresh, &ev, cfg, now);
     let mut profiles: HashMap<&str, (Profile, Corpus)> = HashMap::new();
     for f in &fresh {
         if profiles.contains_key(f.topic.id.as_str()) {
             continue;
         }
         let profile = Profile::new(f.topic, ev.exemplars.get(&f.topic.id).map_or(&[][..], Vec::as_slice), cfg.exemplar_weight);
-        let mut docs: Vec<Doc> =
-            st.candidates.values().filter(|c| c.topic == f.topic.id).map(|c| Doc::of(&c.title, c.subtitle.as_deref().unwrap_or(""), &c.tags, c.snippet.as_deref().unwrap_or(""))).collect();
-        docs.extend(fresh.iter().filter(|g| g.topic.id == f.topic.id && g.verdict == Verdict::Pass).map(|g| doc_of(g.item)));
+        // with best_topic a topic's own articles are filed by its keywords, so a corpus of only those would make its core keyword a common word
+        let mut docs: Vec<Doc> = st.candidates.values().filter(|c| cfg.best_topic || c.topic == f.topic.id).map(doc_of_candidate).collect();
+        docs.extend(fresh.iter().filter(|g| cfg.best_topic || (g.topic.id == f.topic.id && g.verdict == Verdict::Pass)).map(|g| doc_of(g.item)));
         let corpus = Corpus::build(&profile, &docs.iter().collect::<Vec<_>>(), cfg.background_docs);
         profiles.insert(&f.topic.id, (profile, corpus));
     }
@@ -193,7 +243,7 @@ pub fn select(st: &State, incoming: &[Incoming], novelty_index: &mut dyn Novelty
         let (profile, corpus) = &profiles[f.topic.id.as_str()];
         let doc = doc_of(f.item);
         let r = relevance(bm25(profile, &doc, corpus, cfg.bm25_k1, cfg.bm25_b), cfg.bm25_saturation);
-        let age = f.item.published_at.as_deref().and_then(State::ts).map(|t| (now - t) as f64 / DAY as f64);
+        let age = age_days(f.item, now);
         let fr = freshness(age, f.topic.half_life_days, cfg.unknown_age_days);
         let sim = novelty_index.max_similarity(&f.item.title, f.item.subtitle.as_deref().unwrap_or(""));
         let empty = BTreeMap::new();
@@ -202,15 +252,21 @@ pub fn select(st: &State, incoming: &[Incoming], novelty_index: &mut dyn Novelty
         let hist = |m: &HashMap<String, (u32, u32)>, k: &Option<String>| k.as_ref().map(|k| m.get(k).copied().unwrap_or((0, 0)));
         let p = source_prior(hist(&ev.authors, &f.item.author), hist(&ev.publications, &f.item.publication));
         let s = r * fr * n * p;
-        let b = band(s, hi, lo);
+        // an unknown date may lower the rank, not reject: without the assumed age the article would reach review
+        let undated_kept = age.is_none() && band(s, hi, lo) == Band::Reject && band(r * n * p, hi, lo) != Band::Reject;
+        let b = if undated_kept { Band::Review } else { band(s, hi, lo) };
         let mut reason = format!(
             "S {s:.3} = R {r:.3} · F {fr:.3} · N {n:.3} · P {p:.3}: {}",
             match b {
                 Band::Accept => format!("at or above τ_hi {hi:.2}, accepted"),
                 Band::Reject => format!("at or below τ_lo {lo:.2}, rejected"),
+                Band::Review if undated_kept => format!("at or below τ_lo {lo:.2} only by the age assumed for no date, review"),
                 Band::Review => format!("between τ_lo {lo:.2} and τ_hi {hi:.2}, review"),
             }
         );
+        if let Some(listed) = f.listed_under {
+            reason.push_str(&format!("; best of {} topics (listed under {listed})", st.topics.topics.len()));
+        }
         if sim.is_none() {
             reason.push_str(&format!("; novelty unavailable: N is the neutral {:.2}", cfg.novelty_neutral));
         }

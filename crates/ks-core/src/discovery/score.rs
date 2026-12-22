@@ -13,9 +13,10 @@ use crate::collect::NON_WORD;
 use crate::normalize::js_len;
 use std::collections::{BTreeMap, HashMap};
 
-/// Lowercased words of at least two characters (the tokenizer `ks search` uses for query text).
+/// Lowercased words of at least two characters (the tokenizer `ks search` uses for query text), plus single digits:
+/// without them the keyword "opus 5.6" would be just "opus".
 pub fn tokenize(s: &str) -> Vec<String> {
-    NON_WORD.split(&s.to_lowercase()).filter(|t| js_len(t) >= 2).map(str::to_string).collect()
+    NON_WORD.split(&s.to_lowercase()).filter(|t| js_len(t) >= 2 || t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty()).map(str::to_string).collect()
 }
 
 /// The title counts twice: it is the one field every listing has, and the one an author chooses most carefully.

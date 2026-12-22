@@ -182,9 +182,9 @@ flowchart TB
 
 **Channels and scheduling.** A topic lists seed channels. Each channel keeps an arrival rate λ (new articles per hour), an accept rate a (a Beta posterior mean), and the pages one poll costs. One poll is worth `V_c = w_t · a_c · min(λ_c·Δt_c, L_c) / k_c`, with an urgency boost when the list nears the point where new articles scroll out, plus an exploration bonus so a new channel gets tried. A plan takes channels by `V_c` until the day's discovery budget is spent. `budget.pages_per_day` is 600 by default, and discovery's share of it is at most 60% and falls to 20% as the queue of accepted articles grows toward its target (200 by default). A poll stops at the marker (the last article seen), so it costs few pages.
 
-**Selection.** Hard filters drop known and duplicate articles and reject by language, exclude keywords and age, recording the reason. The score `S = R · F · N · P` multiplies four terms in [0, 1]:
+**Selection.** Hard filters drop known and duplicate articles and reject by language, exclude keywords and age, recording the reason. An article is filed under the topic it matches best (the highest `R · F`), whichever topic's channel listed it (`selection.best_topic`, on by default): a broad channel such as a product tag lists articles for several topics, and scored only against its own topic the others would get `R = 0`. The score `S = R · F · N · P` multiplies four terms in [0, 1]:
 - R, relevance: BM25 of the listing (title, subtitle, tags, snippet) against the topic's core and adjacent keywords and the articles you accepted.
-- F, freshness: `2^(−age / half-life)`, with a 90-day half-life by default.
+- F, freshness: `2^(−age / half-life)`, with a 90-day half-life by default. An article listed without a date (most search listings) is given `selection.unknown_age_days`; that lowers its rank, but if it is the only thing keeping `S` at or below `τ_lo` the article goes to review instead of being rejected.
 - N, novelty: one minus the highest similarity to your existing cards, measured with the `ks search` engine itself, plus a bonus for a subtopic few accepted articles cover. Without a card index N is a constant and the reason says so.
 - P, source prior: the accept rate of the author and the publication, so a source you have never judged does not halve every score.
 

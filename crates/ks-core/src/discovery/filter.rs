@@ -122,11 +122,11 @@ pub fn script_language(text: &str) -> Option<&'static str> {
     }
 }
 
-/// Lowercased title words joined by one space; `None` under three words, where equal titles are too likely to be
-/// different articles.
+/// Lowercased title words joined by one space; `None` under three words (single digits do not count as words), where
+/// equal titles are too likely to be different articles.
 pub fn normalized_title(title: &str) -> Option<String> {
     let t = tokenize(title);
-    (t.len() >= 3).then(|| t.join(" "))
+    (t.iter().filter(|w| w.len() >= 2).count() >= 3).then(|| t.join(" "))
 }
 
 /// Apply the hard filters to one listed item.

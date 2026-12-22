@@ -448,6 +448,115 @@ fn the_same_url_from_two_channels_is_one_candidate_with_both_channels() {
     assert_eq!(out.candidates[0].channels, vec![chan_id(), other]);
 }
 
+const TWO_TOPICS: &str = r#"
+topics:
+  - id: agent-memory
+    title: Agent memory
+    keywords: {core: [agent memory], exclude: [claude code]}
+    channels: [{kind: medium.tag, arg: ai-agents}]
+  - id: claude-code
+    title: Claude Code in practice
+    keywords: {core: [claude code, claude.md]}
+    channels: [{kind: medium.tag, arg: claude-code}]
+"#;
+
+#[test]
+fn an_article_belongs_to_the_topic_it_matches_best_not_to_the_channel_that_listed_it() {
+    let batch = || {
+        ["Claude Code hooks and CLAUDE.md in practice", "Agent memory in practice", "Baking bread at home"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| incoming(&chan_id(), item(&format!("https://x.org/{i}"), t)))
+            .collect::<Vec<_>>()
+    };
+    let run = |extra: &str| {
+        let st = State::new(config(extra), Topics::parse(TWO_TOPICS).unwrap());
+        select::select(&st, &batch(), &mut Unavailable("x".into()), now()).candidates
+    };
+    let c = run("");
+    // listed by an agent-memory channel, and even excluded by that topic's keywords
+    assert_eq!((c[0].topic.as_str(), c[0].band != Band::Reject), ("claude-code", true), "{}", c[0].reason);
+    assert!(c[0].reason.contains("best of 2 topics (listed under agent-memory)"), "{}", c[0].reason);
+    assert_eq!(c[0].channels, vec![chan_id()], "the channel that listed it keeps the credit");
+    assert_eq!(c[1].topic, "agent-memory");
+    assert!(!c[1].reason.contains("best of"), "{}", c[1].reason);
+    // nothing matches: it stays where it was listed, rejected
+    assert_eq!((c[2].topic.as_str(), c[2].band), ("agent-memory", Band::Reject));
+
+    let off = run("selection:\n  best_topic: false\n");
+    assert_eq!((off[0].topic.as_str(), off[0].band), ("agent-memory", Band::Reject), "off: only the channel's topic counts");
+}
+
+#[test]
+fn an_article_is_not_moved_to_a_topic_where_its_age_rejects_it() {
+    // both topics match, the other one a little better, but its articles go stale in a month
+    let topics = "topics:\n  - id: agent-memory\n    title: A\n    half_life_days: 365\n    keywords: {core: [ui design]}\n    channels: [{kind: medium.tag, arg: ai-agents}]\n  - id: fast\n    title: B\n    half_life_days: 30\n    keywords: {core: [claude code, code workflow]}\n    channels: [{kind: medium.tag, arg: claude-code}]\n";
+    let run = |published: &str| {
+        let mut it = item("https://x.org/a", "UI design with Claude Code workflow");
+        it.published_at = Some(published.into());
+        select::select(&State::new(config(""), Topics::parse(topics).unwrap()), &[incoming(&chan_id(), it)], &mut Unavailable("x".into()), now()).candidates.remove(0)
+    };
+    let fresh = run(&format_ts(now()));
+    assert_eq!(fresh.topic, "fast", "{}", fresh.reason);
+    let old = run(&format_ts(now() - 200 * 86_400));
+    assert_eq!((old.topic.as_str(), old.band != Band::Reject), ("agent-memory", true), "{}", old.reason);
+}
+
+#[test]
+fn digits_do_not_make_a_short_title_long_enough_for_the_duplicate_check() {
+    use ks_core::discovery::filter::normalized_title;
+    assert_eq!(normalized_title("Claude Opus 5.6"), None, "two words: two authors may both use it");
+    assert_eq!(normalized_title("Claude Opus 5.6 review").as_deref(), Some("claude opus 5 6 review"));
+}
+
+#[test]
+fn an_unknown_date_alone_never_rejects_an_article() {
+    // a search listing shows no date: half a year of assumed age would put every match under τ_lo
+    let st = |half_life: u32| {
+        State::new(
+            config("selection:\n  unknown_age_days: 180\n"),
+            Topics::parse(&TWO_TOPICS.replace("    keywords: {core: [claude code", &format!("    half_life_days: {half_life}\n    keywords: {{core: [claude code"))).unwrap(),
+        )
+    };
+    let run = |title: &str, published: Option<&str>| {
+        let mut it = item("https://x.org/undated", title);
+        it.published_at = published.map(str::to_string);
+        select::select(&st(30), &[incoming(&chan_id(), it)], &mut FixedNovelty(0.5), now()).candidates.remove(0)
+    };
+    let c = run("Claude Code hooks and CLAUDE.md in practice", None);
+    assert_eq!(c.band, Band::Review, "{}", c.reason);
+    assert!(c.reason.contains("no date") && c.reason.contains("review"), "{}", c.reason);
+    assert_eq!(run("Baking bread at home", None).band, Band::Reject, "an undated article must still match");
+    assert_eq!(run("Claude Code hooks and CLAUDE.md in practice", Some("2026-01-01T00:00:00Z")).band, Band::Reject, "a known old one is still rejected");
+}
+
+#[test]
+fn a_version_number_is_part_of_a_keyword() {
+    let topics = "topics:\n  - id: agent-memory\n    title: Release\n    keywords: {core: [opus 5.6]}\n    channels: [{kind: medium.tag, arg: ai-agents}]\n";
+    let st = State::new(config(""), Topics::parse(topics).unwrap());
+    let batch: Vec<_> =
+        ["Opus 5.6 in daily use", "Opus 5.5 in daily use", "The Opus audio codec"].iter().enumerate().map(|(i, t)| incoming(&chan_id(), item(&format!("https://x.org/{i}"), t))).collect();
+    let c = select::select(&st, &batch, &mut Unavailable("x".into()), now()).candidates;
+    let r: Vec<bool> = c.iter().map(|c| c.score.as_ref().unwrap().r > 0.0).collect();
+    assert_eq!(r, [true, false, false]);
+}
+
+#[test]
+fn relevance_does_not_fall_as_a_topic_fills_up_with_its_own_articles() {
+    // 200 earlier Claude Code candidates among 400 others: the topic's own corpus would call "claude code" a common word
+    let run = |own: usize| {
+        let mut st = State::new(config(""), Topics::parse(TWO_TOPICS).unwrap());
+        let earlier: Vec<_> =
+            (0..600).map(|i| incoming(&chan_id(), item(&format!("https://x.org/e{i}"), &if i < own { format!("Claude Code note {i}") } else { format!("Garden diary {i}") }))).collect();
+        for c in select::select(&st, &earlier, &mut Unavailable("x".into()), now()).candidates {
+            st.candidates.insert(c.id.clone(), c);
+        }
+        select::select(&st, &[incoming(&chan_id(), item("https://x.org/new", "Claude Code hooks"))], &mut Unavailable("x".into()), now()).candidates[0].score.as_ref().unwrap().r
+    };
+    let r = run(200);
+    assert!(r > 0.5, "R {r}");
+}
+
 struct FixedNovelty(f64);
 impl Novelty for FixedNovelty {
     fn max_similarity(&mut self, _title: &str, _subtitle: &str) -> Option<f64> {

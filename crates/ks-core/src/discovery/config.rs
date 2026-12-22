@@ -287,7 +287,7 @@ pub struct SelectionConfig {
     pub bm25_saturation: f64,
     /// Documents without any profile term added to the corpus for idf (see `score::Corpus`).
     pub background_docs: usize,
-    /// The age an undated article is given for F.
+    /// The age an undated article is given for F. It lowers the rank; it never rejects an article by itself.
     pub unknown_age_days: f64,
     /// N when no novelty index is available.
     pub novelty_neutral: f64,
@@ -296,6 +296,9 @@ pub struct SelectionConfig {
     /// Terms taken from human-accepted articles into the topic profile.
     pub exemplar_terms: usize,
     pub exemplar_weight: f64,
+    /// Score a new article against every topic and file it under the one it matches best; off = only under the topic of
+    /// the channel that listed it.
+    pub best_topic: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -388,6 +391,7 @@ impl Default for SelectionConfig {
             gap_bonus: 0.1,
             exemplar_terms: 20,
             exemplar_weight: 0.3,
+            best_topic: true,
         }
     }
 }
@@ -690,6 +694,7 @@ selection:
   gap_bonus: 0.1
   exemplar_terms: 20
   exemplar_weight: 0.3
+  best_topic: true           # file an article under the topic it matches best, not the one whose channel listed it
 
 scheduler:
   ewma_alpha: 0.3

@@ -4,6 +4,13 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Changed
+
+- `ks discover`: a new article is scored against every topic and filed under the one it matches best, instead of only under the topic of the channel that listed it. `selection.best_topic: false` in `discovery.yaml` restores the old behaviour. An installation with one topic keeps its topic.
+- `ks discover`: with `best_topic` relevance is measured on all candidates, not only the topic's own, so a topic's core keyword no longer loses weight as the topic fills up.
+- `ks discover`: an article listed without a date is no longer rejected because of the age assumed for it; it goes to review when it would without that age.
+- `ks discover`: single digits count in keywords, so `opus 5.6` no longer matches every mention of `opus`.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added
