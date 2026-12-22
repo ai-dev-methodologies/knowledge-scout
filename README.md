@@ -54,7 +54,7 @@ The system is a loop of six stages. The articles you pick pass through the card 
 ```mermaid
 flowchart TB
     Q["1 · Collection queue<br/>what to collect next (ks discover)"] -->|"articles you picked"| CF["2 · Card factory<br/>Claude agents write problem, technique, limits, evidence type<br/>audits, sampled quality judging, stop rules"]
-    CF --> KB["3 · Knowledge base, private git repo<br/>Markdown cards + controlled vocabulary (entities, techniques, domains)"]
+    CF --> KB["3 · Knowledge base, private git repo<br/>Markdown cards + long summaries + controlled vocabulary"]
     KB --> IX[("4 · Redis index")]
     IX --> KS["ks search (default)"]
     IX -.-> KF["ks fusion (experimental)<br/>optional CPU embedding"]
@@ -147,7 +147,8 @@ It fits when one person or a small team saves more articles than they can read, 
 
 <!-- s:rag -->
 ## Is this RAG?
-Yes, in the broad sense: it searches first, then an AI reads what it found. It differs in two ways. It searches **cards**, not chunks of raw articles. And `ks search` finds them by **tags and exact text matches** (keyword search). `ks fusion` can add a local CPU embedding as one group of ranking features, but there is still no vector database or vector index. Signs to move further toward RAG or a vector database (the thresholds are proposals, not measurements): (1) Fewer than 85% of expected cards reach the 40 candidates on fresh queries, or rephrased queries score clearly lower: use embeddings. In the lab, the `ks fusion` embedding adds about 0.05 precision@10 in query-only mode. (2) You need articles that have no card, or details missing from cards: search raw text chunks. (3) Korean questions must find English articles directly: use multilingual embeddings such as bge-m3. Text matching cannot cross languages. (4) A million vectors or more, or tens of queries per second: an HNSW index in Redis first, then a dedicated vector database.
+Yes, in the broad sense: it searches first, then an AI reads what it found and answers. The text it answers from is not a chunk of the raw article but a **long summary** a model wrote once per article, stored as a file beside the card. Today `ks search` finds **cards** by tags and exact text matches, and opening a card (`ks_get`) brings its long summary. Next, the long summaries themselves are searched in passages, by words and then by meaning, in the same Redis. In a private lab test on 57 detail questions, that raised the share of answers in the top 10 from 70% to 86%. The files stay the source of truth, and Redis holds copies that can be rebuilt. A separate vector database is a TO-BE item, for a million vectors or tens of queries per second. The full flow, with a diagram and what works today, is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+
 **Backlog notice: `FT.HYBRID` (keyword plus vector hybrid search in one Redis query) is on the backlog and will be provided later.** The evidence and sources ([BEIR](https://arxiv.org/abs/2104.08663), [Anthropic Contextual Retrieval](https://www.anthropic.com/news/contextual-retrieval), [Redis `FT.HYBRID`](https://redis.io/docs/latest/commands/ft.hybrid/), and others) are in [docs/SEARCH-AND-RAG.md](docs/SEARCH-AND-RAG.md). Most are vendor tests or small studies. Read them as hints, and measure on your own queries.
 
 <!-- s:google -->
@@ -156,4 +157,4 @@ The `google-browser` engine behind `/ks:research` and the built-in `ks discover`
 
 <!-- s:docs -->
 ## Documentation map and license
-[docs/INSTALL.md](docs/INSTALL.md) covers Redis, `ks`, the card directory, the plugin, the skills, and Google login. [docs/OPERATIONS.md](docs/OPERATIONS.md) covers the collection queue, the browser search flow, and the components. [docs/SEARCH-AND-RAG.md](docs/SEARCH-AND-RAG.md) covers the search method, its limits, and when to move to RAG. [docs/FUSION.md](docs/FUSION.md) covers `ks fusion`, and [docs/REMOTE-MCP.md](docs/REMOTE-MCP.md) covers the remote MCP server (v0.2.0). See also [SECURITY.md](SECURITY.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [CHANGELOG.md](CHANGELOG.md). Licensed under Apache-2.0 ([LICENSE](LICENSE)). The origin of the borrowed code is recorded in [NOTICE](NOTICE).
+[docs/INSTALL.md](docs/INSTALL.md) covers Redis, `ks`, the card directory, the plugin, the skills, and Google login. [docs/OPERATIONS.md](docs/OPERATIONS.md) covers the collection queue, the browser search flow, and the components. [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) follows an article until it answers a question. [docs/SEARCH-AND-RAG.md](docs/SEARCH-AND-RAG.md) covers the search method, its limits, and when to move to RAG. [docs/FUSION.md](docs/FUSION.md) covers `ks fusion`, and [docs/REMOTE-MCP.md](docs/REMOTE-MCP.md) covers the remote MCP server (v0.2.0). See also [SECURITY.md](SECURITY.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [CHANGELOG.md](CHANGELOG.md). Licensed under Apache-2.0 ([LICENSE](LICENSE)). The origin of the borrowed code is recorded in [NOTICE](NOTICE).

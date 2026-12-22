@@ -54,7 +54,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     Q["1 · 수집 큐<br/>다음에 모을 글 (ks discover)"] -->|"골라 둔 글"| CF["2 · 카드 공장<br/>Claude 에이전트가 문제 · 기법 · 한계 · 근거 종류 작성<br/>감사, 표본 품질 판정, 중단 규칙"]
-    CF --> KB["3 · 지식 기반, 비공개 git 저장소<br/>Markdown 카드 + 통제 어휘(개체 · 기법 · 분야)"]
+    CF --> KB["3 · 지식 기반, 비공개 git 저장소<br/>Markdown 카드 + 긴 요약 + 통제 어휘"]
     KB --> IX[("4 · Redis 색인")]
     IX --> KS["ks search (기본)"]
     IX -.-> KF["ks fusion (실험)<br/>CPU 임베딩은 선택"]
@@ -147,7 +147,8 @@ A 카드에 "단일 서버를 전제한다"는 한계가 적혀 있다면, 그 �
 
 <!-- s:rag -->
 ## 이것은 RAG인가?
-넓은 뜻으로는 그렇습니다. 먼저 검색하고, 찾은 것을 AI가 읽습니다. 다른 점은 두 가지입니다. 원문 조각이 아니라 **카드**를 찾습니다. 그리고 `ks search`는 **태그와 글자 일치**(키워드 검색)로 찾습니다. `ks fusion`은 로컬 CPU 임베딩을 순위 특징 한 묶음으로 더할 수 있습니다. 그래도 벡터 DB나 벡터 색인은 없습니다. RAG나 벡터 DB 쪽으로 더 나아갈 신호는 이렇습니다(기준값은 제안일 뿐 측정한 값이 아닙니다). (1) 새 질의에서 기대 카드가 후보 40장에 드는 비율이 85% 미만이거나 바꿔 쓴 질의에서 점수가 눈에 띄게 낮을 때: 임베딩을 씁니다. 실험실에서는 `ks fusion`의 임베딩이 질의만 쓰는 모드의 정밀도@10을 약 0.05 올립니다. (2) 카드가 없는 글이나 카드에 없는 세부를 찾아야 할 때: 원문 조각을 검색합니다. (3) 한국어 질문으로 영어 글을 직접 찾아야 할 때: bge-m3 같은 다국어 임베딩을 씁니다. 글자 일치로는 언어를 건너지 못합니다. (4) 벡터가 100만 개를 넘거나 초당 질의가 수십 건일 때: 먼저 Redis의 HNSW 색인을 쓰고, 그다음 전용 벡터 DB로 갑니다.
+넓은 뜻으로는 그렇습니다. 먼저 검색하고, 찾은 것을 AI가 읽고 답합니다. 답의 재료는 원문 조각이 아니라 **긴 요약**입니다. 모델이 글마다 한 번 써서 카드 옆에 파일로 둡니다. 지금 `ks search`는 **카드**를 태그와 글자 일치로 찾고, 카드를 열면(`ks_get`) 긴 요약이 함께 나옵니다. 다음에는 긴 요약을 대목으로 나눠 같은 Redis에서 단어로, 이어서 뜻으로 찾습니다. 비공개 실험에서 세부를 묻는 질문 57개로 재니, 답이 있는 글이 상위 10건에 드는 비율이 70%에서 86%로 올랐습니다. 정본은 파일이고 Redis에는 다시 만들 수 있는 사본만 둡니다. 별도 벡터 DB는 벡터가 100만 개를 넘거나 초당 질의가 수십 건일 때를 위한 TO-BE 항목입니다. 그림과 함께 전체 흐름과 지금 되는 것을 [docs/ko/HOW-IT-WORKS.md](docs/ko/HOW-IT-WORKS.md)에 적었습니다.
+
 **백로그 공지: `FT.HYBRID`(Redis 질의 한 번으로 하는 키워드+벡터 하이브리드 검색)는 백로그에 있으며 추후 제공할 예정입니다.** 근거와 자료([BEIR](https://arxiv.org/abs/2104.08663), [Anthropic Contextual Retrieval](https://www.anthropic.com/news/contextual-retrieval), [Redis `FT.HYBRID`](https://redis.io/docs/latest/commands/ft.hybrid/) 등)는 [docs/ko/SEARCH-AND-RAG.md](docs/ko/SEARCH-AND-RAG.md)에 있습니다. 자료 대부분은 벤더 시험이거나 작은 연구입니다. 단서로 읽고, 내 질의로 직접 재 보세요.
 
 <!-- s:google -->
@@ -156,4 +157,4 @@ A 카드에 "단일 서버를 전제한다"는 한계가 적혀 있다면, 그 �
 
 <!-- s:docs -->
 ## 문서 지도와 라이선스
-[docs/ko/INSTALL.md](docs/ko/INSTALL.md)는 Redis·`ks`·카드 디렉터리·플러그인·스킬·Google 로그인을 다룹니다. [docs/ko/OPERATIONS.md](docs/ko/OPERATIONS.md)는 수집 큐·브라우저 검색 흐름·구성 요소를 다룹니다. [docs/ko/SEARCH-AND-RAG.md](docs/ko/SEARCH-AND-RAG.md)는 검색 방식과 한계, RAG로 넘어갈 때를 다룹니다. [docs/FUSION.md](docs/FUSION.md)(영문)는 `ks fusion`을, [docs/ko/REMOTE-MCP.md](docs/ko/REMOTE-MCP.md)는 원격 MCP 서버(v0.2.0)를 다룹니다. [docs/ko/SECURITY.md](docs/ko/SECURITY.md), [ARCHITECTURE.md](ARCHITECTURE.md)(영문), [CHANGELOG.md](CHANGELOG.md)(영문)도 보세요. 라이선스는 Apache-2.0입니다([LICENSE](LICENSE)). 빌려 온 코드의 출처는 [NOTICE](NOTICE)에 적어 두었습니다.
+[docs/ko/INSTALL.md](docs/ko/INSTALL.md)는 Redis·`ks`·카드 디렉터리·플러그인·스킬·Google 로그인을 다룹니다. [docs/ko/OPERATIONS.md](docs/ko/OPERATIONS.md)는 수집 큐·브라우저 검색 흐름·구성 요소를 다룹니다. [docs/ko/HOW-IT-WORKS.md](docs/ko/HOW-IT-WORKS.md)는 글이 답이 되기까지의 흐름을 다룹니다. [docs/ko/SEARCH-AND-RAG.md](docs/ko/SEARCH-AND-RAG.md)는 검색 방식과 한계, RAG로 넘어갈 때를 다룹니다. [docs/FUSION.md](docs/FUSION.md)(영문)는 `ks fusion`을, [docs/ko/REMOTE-MCP.md](docs/ko/REMOTE-MCP.md)는 원격 MCP 서버(v0.2.0)를 다룹니다. [docs/ko/SECURITY.md](docs/ko/SECURITY.md), [ARCHITECTURE.md](ARCHITECTURE.md)(영문), [CHANGELOG.md](CHANGELOG.md)(영문)도 보세요. 라이선스는 Apache-2.0입니다([LICENSE](LICENSE)). 빌려 온 코드의 출처는 [NOTICE](NOTICE)에 적어 두었습니다.
