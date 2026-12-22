@@ -120,6 +120,23 @@ pub fn load_pool(cards: &Path) -> Result<Pool> {
     Ok(pool)
 }
 
+/// The long summary of a card: `<data>/long/<first 2 characters of the id>/<id>.md`, front matter (`schema: long-v1`, `id`,
+/// `source_sha256`) then Markdown. `None` when there is no file, or when it was written from another version of the
+/// article than the card (`source_sha256` differs from the card's `sha256`).
+pub fn long_summary(data: &Path, card: &Card) -> Option<String> {
+    if card.id.len() != 16 || !card.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None; // the id becomes a path
+    }
+    let text = std::fs::read_to_string(data.join("long").join(&card.id[..2]).join(format!("{}.md", card.id))).ok()?;
+    let (head, body) = text.strip_prefix("---\n")?.split_once("\n---\n")?;
+    let of = head.lines().find_map(|l| l.strip_prefix("source_sha256: "));
+    if card.sha256.is_some() && card.sha256.as_deref() != of {
+        return None;
+    }
+    let body = body.trim();
+    (!body.is_empty()).then(|| body.to_string())
+}
+
 /// The served card with this id and its file (path and text), by the same rule as `load_pool`: the first valid
 /// `<id>.md` in sorted path order. `None` when no valid file holds the id. A valid card is always named `<id>.md`
 /// (`location_errors`), so only files with that name are read.

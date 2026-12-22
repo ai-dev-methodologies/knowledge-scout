@@ -64,6 +64,16 @@ Redis already has the pieces. Its documentation recommends a FLAT vector index u
 2. Embed card short text and merge the vector result with the keyword result. This adds an embedding model or API call to the server, which today needs none.
 3. Search raw text chunks only if the "not on a card" or "language" signs appear.
 
+### Target structure (decided 2026-12-22)
+
+One Redis holds every index; the files stay the source of truth (see [ARCHITECTURE.md](../ARCHITECTURE.md#2-data-one-card--one-md-file)).
+
+1. **Done:** the long summary of each card is canonical data, and `ks_get` returns it with the card, so the session can answer from it.
+2. **Next, if the measurement supports it:** index the long summaries in passages, find by words, group the hits by card, and return the matching passage.
+3. **After that, if it adds a clear gain:** embeddings for the passages in the same Redis, computed only for changed text. Without the embedding server, search goes on with words alone.
+
+**TO-BE: a separate vector database.** Not planned now: tens of thousands of passages fit a FLAT index in Redis. Re-open this when one of these holds: more than about 1 million vectors; tens of queries per second; the vectors no longer fit in the server's memory next to the card index; or search with a FLAT index takes longer than 200 ms at p95 and HNSW in Redis does not fix it. The move would replace only the derived index: files, ids and the MCP tools stay as they are.
+
 **Backlog notice: `FT.HYBRID` (keyword plus vector hybrid search) is on the backlog and will be provided later.** knowledge-scout does not use it, or any vector search, today.
 
 ## External references

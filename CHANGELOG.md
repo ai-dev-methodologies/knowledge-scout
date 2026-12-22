@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- `ks_get` appends the long summary of the article (`<data>/long/<id[:2]>/<id>.md`) to the card for owners and admins, when there is one for the same article version. Readers get the same fields as before.
+
 ### Changed
 
 - `ks discover`: a new article is scored against every topic and filed under the one it matches best, instead of only under the topic of the channel that listed it. `selection.best_topic: false` in `discovery.yaml` restores the old behaviour. An installation with one topic keeps its topic.

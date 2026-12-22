@@ -70,6 +70,11 @@ impl Fixture {
     fn add(&self, c: &Card) {
         fs::write(self.root.join(format!("cards/topic-a/{}.md", c.id)), c.render()).unwrap();
     }
+    fn add_long(&self, id: &str, sha256: &str, text: &str) {
+        let dir = self.root.join("long").join(&id[..2]);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{id}.md")), format!("---\nschema: long-v1\nid: {id}\nsource_sha256: {sha256}\n---\n\n{text}\n")).unwrap();
+    }
     fn rebuild(&self, idx: &mut Index) {
         let vf = self.root.join("vocab/terms.json");
         let fp = ks_core::index::Fingerprints::of_files(&vf, &self.root.join("cards")).unwrap();
@@ -401,6 +406,11 @@ async fn stdio_tools_unchanged() {
     }))
     .unwrap();
     let c = tokio::time::timeout(Duration::from_secs(30), ().serve(transport)).await.unwrap().unwrap();
+    let mut newer = f.cards[2].clone();
+    newer.sha256 = Some("1".repeat(64));
+    f.add(&newer);
+    f.add_long(&f.cards[1].id, &"0".repeat(64), "# Long\n\nEvery detail: SET NX EX 30.");
+    f.add_long(&newer.id, &"0".repeat(64), "# Old\n\nWritten for another version of the article.");
     let tools = c.list_all_tools().await.unwrap();
     let mut names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
     names.sort();
@@ -412,6 +422,14 @@ async fn stdio_tools_unchanged() {
     let r = c.call_tool(params).await.unwrap();
     let md: String = r.content.iter().filter_map(|b| b.as_text().map(|t| t.text.clone())).collect();
     assert_eq!(md, f.cards[0].render());
+    // the long summary comes with the card when there is one for the same article version
+    let mut got = vec![];
+    for i in [1, 2] {
+        let params = rmcp::model::CallToolRequestParams::new("ks_get").with_arguments(json!({"id": f.cards[i].id}).as_object().unwrap().clone());
+        got.push(c.call_tool(params).await.unwrap().content.iter().filter_map(|b| b.as_text().map(|t| t.text.clone())).collect::<String>());
+    }
+    assert_eq!(got[0], format!("{}\n---\n\n<!-- long summary of the same article -->\n\n# Long\n\nEvery detail: SET NX EX 30.\n", f.cards[1].render()));
+    assert_eq!(got[1], newer.render(), "a summary of another article version is not shown");
     c.cancel().await.unwrap();
 }
 
@@ -630,6 +648,10 @@ fn same_connection_owner_then_reader() {
     let s = serve(&f.root, &["--backend", "file"], &r.env());
     let mut c = s.conn();
     let id = json!({"id": f.cards[0].id});
+    f.add_long(&f.cards[0].id, &"0".repeat(64), "Owner-only detail.");
+    assert!(call_on(&mut c, &s.host(), Some(&owner), "ks_get", id.clone()).unwrap().ends_with("Owner-only detail.\n"));
+    assert!(!call_on(&mut c, &s.host(), Some(&reader), "ks_get", id.clone()).unwrap().contains("Owner-only detail"), "readers get the allowlisted fields only");
+    fs::remove_dir_all(f.root.join("long")).unwrap();
     assert_eq!(call_on(&mut c, &s.host(), Some(&owner), "ks_get", id.clone()).unwrap(), f.cards[0].render());
     assert_reader_get(&call_on(&mut c, &s.host(), Some(&reader), "ks_get", id.clone()).unwrap(), &f.cards[0]);
     assert_eq!(call_on(&mut c, &s.host(), Some(&owner), "ks_get", id.clone()).unwrap(), f.cards[0].render());

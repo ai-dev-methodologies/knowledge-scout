@@ -37,6 +37,8 @@ Describe a task and this tool finds **prioritized candidates** in the technical 
 
 - **frontmatter**: `id` (the first 16 characters of the sha256 of the normalized source key `card_key`), `source_url`, `scope` (private / team / public), `access` (A / B / unknown), `evidence_type`, `published_at`, `collected_at`, vocabulary terms (`entities` / `techniques` / `domains`), `problems`
 - **body**: a 3-line summary and the limitations
+- **long summary** (optional): `long/<first 2 characters of the id>/<id>.md`, front matter (`schema: long-v1`, `id`, `source_sha256`) and Markdown. It holds the settings, numbers, steps and causes the card leaves out. It belongs to the card only while `source_sha256` equals the card's `sha256`. `ks_get` appends it for owners and admins; readers do not get it.
+- **files are the source of truth**: cards, long summaries and the vocabulary are files under version control. Everything in Redis (the word index, and any passage index or embedding added later) is derived from them, can be rebuilt at any time, and is refused when it does not match the files.
 - **source article**: kept in a personal archive outside the repository. The card records only its path and hash.
 - **export to a team (planned)**: only cards with `scope=team` and `access=A` are exported. Private fields (URL, author, etc.) are stripped.
 

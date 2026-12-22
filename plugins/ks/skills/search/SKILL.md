@@ -30,6 +30,7 @@ If the task description is empty, ask what the user wants to do and stop.
    - Cite the evidence verbatim from the card's `problems` and `summary`.
    - Do not use `limits` as evidence for the judgment. Quote them as they are in the table.
    - Read the body with `ks_get` (input `id`, 16 hex digits) only when the candidate information alone cannot decide. Do not call it for every candidate.
+   - When the user asks how to apply an A or B card, or asks for a detail (setting, number, step, cause), call `ks_get` for that card. The text after the card is the long summary of the article: answer from it and name the card `id`. If the detail is not there, say so.
 4. **Result table**. Write one line at the top: `Search scope: {scope.l1_cards} L1 cards · {n} candidates · terms: ... · terms not in vocabulary: {unknown_terms}`. If A has 0 entries, write "No core (A)" on the next line. Order the table A, B, C, and within the same tier follow `rank` order.
 
    | Tier | id | Title | Evidence (quote from the card) | Matched terms | Evidence type | limits |
