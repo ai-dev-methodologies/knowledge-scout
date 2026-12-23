@@ -408,9 +408,12 @@ fn meaning_finds_what_no_word_does_and_every_failure_falls_back_to_words() {
         assert_eq!((ids(&r), by(&r.found[0]), ps.embedded()), (ids(&words), Some("words"), 0), "{what}");
     };
     same(env.with(Fake { fail: Some("zebra"), ..fake(&keys) }), "the server answers with an error");
+    // a model that wakes up slowly still answers in time
+    let r = env.search(&q("how to grade", &[]), 40, &env.with(Fake { keys: vec!["how to grade"], delay: Duration::from_millis(1500), ..fake(&[]) }));
+    assert_eq!((ids(&r)[0], by(&r.found[0])), (env.cards[2].id.as_str(), Some("meaning")), "an answer after 1.5 s is used");
     let t = std::time::Instant::now();
-    same(env.with(Fake { delay: Duration::from_millis(3000), ..fake(&keys) }), "no answer in 700 ms");
-    assert!(t.elapsed() < Duration::from_millis(2500), "{:?}", t.elapsed());
+    same(env.with(Fake { delay: Duration::from_millis(6000), ..fake(&keys) }), "no answer in 3 s");
+    assert!((2900..5000).contains(&t.elapsed().as_millis()), "{:?}", t.elapsed());
 }
 
 #[test]

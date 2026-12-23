@@ -98,7 +98,7 @@ The search server does all the work. A person who searches connects an AI sessio
 
 The embedding model stays off the client on purpose. Otherwise every user would run a model of about 600 MB, and results would differ from person to person whenever one of them was down.
 
-**Known limit.** After a quiet spell the embedding model can take longer than 700 ms to answer the first question. That question goes by words. So does every question in the next 5 seconds, and the first one after that, which only checks that the model is back.
+**Known limit.** The embedding model gets 3 seconds to answer a question. When it takes longer, that question goes by words. So does every question in the next 5 seconds, and the first one after that, which only checks that the model is back. An idle model can be moved to swap and then need longer than that to wake up (3.7 s measured on my server), so keep it in memory: set `MemorySwapMax=0` in the systemd unit of the embedding server and restart it.
 
 ## Rules for running it
 

@@ -133,7 +133,7 @@ It fits when you save more articles than you can read and want prior cases befor
 
 - **What the summary left out cannot be found.** The raw article is not indexed.
 - **One sentence in a long article can still rank low.** Passages are about 1,200 characters, and a single line gets lost in them. Smaller passages are next.
-- **After a quiet spell, the first searches may use words only.** The embedding model can miss its 700 ms limit when it wakes up. Searches in the next 5 seconds then skip it, and the one after that only checks that it is back.
+- **When the embedding model is slow or down, search uses words only.** It gets 3 seconds to answer. After a miss, searches skip it for 5 seconds, and the one after that only checks that it is back. The result does not say so yet.
 - **Each search takes effort.** One measured run of `/ks:search` took 58 seconds and about $0.60 of model usage. It suits a few searches a day.
 
 <!-- s:rag -->

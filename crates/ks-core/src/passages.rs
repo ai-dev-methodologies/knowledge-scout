@@ -528,7 +528,8 @@ pub fn env_embedder() -> Result<Option<HttpEmbedder>> {
 impl PassageSearch {
     /// `embed` None: words only.
     pub fn new(data: &Path, embed: Option<Arc<dyn Embedder>>) -> PassageSearch {
-        let cfg = SwitchConfig { timeout_ms: 700, cooldown_ms: 5000, on_timeout_ms: 700, min_vector_share: MIN_VECTOR_SHARE };
+        // 3 s, not the 700 ms of `ks fusion`: an idle embedding server can be slow to wake, and a late answer costs meaning search
+        let cfg = SwitchConfig { timeout_ms: 3000, cooldown_ms: 5000, on_timeout_ms: 3000, min_vector_share: MIN_VECTOR_SHARE };
         PassageSearch { data: data.to_path_buf(), switch: embed.map(|e| Switch::new(Mode::Auto, &cfg, e, Arc::new(SystemClock::new()), DIM)) }
     }
 

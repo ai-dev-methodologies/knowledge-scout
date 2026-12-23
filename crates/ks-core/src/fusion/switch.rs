@@ -2,7 +2,7 @@
 //! the embedding path ("on") or the lexical path ("off").
 //!   off   never: no model call, no vector read from Redis.
 //!   on    always, strictly: a failed embedding call is an error of the search (the call is given up after 10 s).
-//!   auto  the embedding path while the model process answers within the timeout (700 ms); otherwise that query is ranked
+//!   auto  the embedding path while the model process answers within the timeout (`ks fusion` 700 ms, passages 3 s); otherwise that query is ranked
 //!         lexically on the candidates already fetched and the breaker OPENS: no model call and no vector read while it is
 //!         open. After the cooldown (5 s) the next query starts ONE call in the background ("breaker-probe", itself still
 //!         lexical); an answer in time closes the breaker, otherwise the cooldown restarts.
