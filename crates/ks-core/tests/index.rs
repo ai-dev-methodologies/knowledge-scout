@@ -520,13 +520,13 @@ fn on_disk(root: &std::path::Path) -> (PathBuf, PathBuf) {
 
 /// What `ks index rebuild` does: fingerprint first, then read the files, then build.
 fn rebuild_from_disk(idx: &mut Index, vocab_file: &std::path::Path, cards_dir: &std::path::Path) {
-    let fp = Fingerprints::of_files(vocab_file, cards_dir).unwrap();
+    let fp = Fingerprints::of_files(vocab_file, cards_dir.parent().unwrap()).unwrap();
     let (cards, v) = (load_cards(cards_dir).unwrap(), Vocab::load(vocab_file).unwrap());
     idx.rebuild_with(&cards, &v, None, &fp).unwrap();
 }
 
 fn stale(idx: &mut Index, vocab_file: &std::path::Path, cards_dir: &std::path::Path) -> Result<(), String> {
-    let now = Fingerprints::of_files(vocab_file, cards_dir).unwrap();
+    let now = Fingerprints::of_files(vocab_file, cards_dir.parent().unwrap()).unwrap();
     idx.check_fresh(&now, HINT).map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -563,13 +563,13 @@ fn cards_fingerprint_follows_the_file_list_sizes_and_mtimes() {
 fn fingerprints_of_files_hash_the_vocabulary_bytes() {
     let s = Scratch::new();
     let (vocab_file, dir) = on_disk(&s.0);
-    let a = Fingerprints::of_files(&vocab_file, &dir).unwrap();
+    let a = Fingerprints::of_files(&vocab_file, dir.parent().unwrap()).unwrap();
     use sha2::{Digest, Sha256};
     assert_eq!(a.vocab_fp, hex::encode(Sha256::digest(VOCAB_JSON.as_bytes())));
     assert_eq!(a.cards_fp, cards_fingerprint(&dir).unwrap());
     assert_eq!(Vocab::load_with_fingerprint(&vocab_file).unwrap().1, a.vocab_fp, "the fingerprint of the bytes that were parsed");
     fs::write(&vocab_file, format!("{VOCAB_JSON}\n")).unwrap();
-    let b = Fingerprints::of_files(&vocab_file, &dir).unwrap();
+    let b = Fingerprints::of_files(&vocab_file, dir.parent().unwrap()).unwrap();
     assert_ne!(b.vocab_fp, a.vocab_fp);
     assert_eq!(b.cards_fp, a.cards_fp);
 }
@@ -580,7 +580,7 @@ fn rebuild_with_records_both_fingerprints_in_meta() {
     let (vocab_file, dir) = on_disk(&env.tmp);
     let mut idx = env.index();
     rebuild_from_disk(&mut idx, &vocab_file, &dir);
-    let want = Fingerprints::of_files(&vocab_file, &dir).unwrap();
+    let want = Fingerprints::of_files(&vocab_file, dir.parent().unwrap()).unwrap();
     let meta = idx.meta().unwrap();
     assert_eq!(meta.get("vocab_fp"), Some(&want.vocab_fp));
     assert_eq!(meta.get("cards_fp"), Some(&want.cards_fp));
@@ -704,7 +704,7 @@ impl Drop for RefusingUser {
 }
 
 fn rebuild_through(url: &str, prefix: &str, vocab_file: &std::path::Path, cards_dir: &std::path::Path) -> ks_core::Result<ks_core::index::RebuildReport> {
-    let fp = Fingerprints::of_files(vocab_file, cards_dir).unwrap();
+    let fp = Fingerprints::of_files(vocab_file, cards_dir.parent().unwrap()).unwrap();
     let (cards, v) = (load_cards(cards_dir).unwrap(), Vocab::load(vocab_file).unwrap());
     Index::connect(url, prefix).unwrap().rebuild_with(&cards, &v, None, &fp)
 }
@@ -722,7 +722,7 @@ fn a_rebuild_that_fails_before_the_switch_keeps_the_old_index_serving() {
     for refused in ["ft.create", "json.set", "ft.search", "hset", "rename"] {
         rebuild_from_disk(&mut idx, &vocab_file, &dir);
         let meta = idx.meta().unwrap();
-        let now = Fingerprints::of_files(&vocab_file, &dir).unwrap();
+        let now = Fingerprints::of_files(&vocab_file, dir.parent().unwrap()).unwrap();
         let checked = idx.check_fresh(&now, HINT).unwrap();
         let before: Vec<_> = idx.search_checked(&checked, &v, &qs, 40).unwrap().into_iter().map(|r| r.into_result()).collect();
         let user = RefusingUser::new(&env, refused);
@@ -825,7 +825,7 @@ fn a_search_that_overlaps_a_rebuild_is_refused_instead_of_returning_its_results(
     let (vocab_file, dir) = on_disk(&env.tmp);
     let mut idx = env.index();
     rebuild_from_disk(&mut idx, &vocab_file, &dir);
-    let now = Fingerprints::of_files(&vocab_file, &dir).unwrap();
+    let now = Fingerprints::of_files(&vocab_file, dir.parent().unwrap()).unwrap();
     let v = Vocab::load(&vocab_file).unwrap();
     let qs = queries();
     let rebuilt = |e: String| assert!(e.contains("rebuilt while") && e.contains("search again"), "{e}");

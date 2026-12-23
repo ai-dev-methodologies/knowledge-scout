@@ -77,7 +77,7 @@ impl Fixture {
     }
     fn rebuild(&self, idx: &mut Index) {
         let vf = self.root.join("vocab/terms.json");
-        let fp = ks_core::index::Fingerprints::of_files(&vf, &self.root.join("cards")).unwrap();
+        let fp = ks_core::index::Fingerprints::of_files(&vf, &self.root).unwrap();
         let (cards, vocab) = (ks_core::collect::load_cards(&self.root.join("cards")).unwrap(), ks_core::vocab::Vocab::load(&vf).unwrap());
         idx.rebuild_with(&cards, &vocab, None, &fp).unwrap();
     }
@@ -126,7 +126,7 @@ impl Drop for Redis {
 }
 
 fn clean_env(c: &mut Command, env: &[(&str, &str)]) {
-    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_HOME"] {
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_EMBED_URL", "KS_HOME"] {
         c.env_remove(k);
     }
     // a dead port unless the test names a Redis: nothing else on this machine is reached by accident
@@ -399,7 +399,7 @@ async fn stdio_tools_unchanged() {
     let root = f.root.clone();
     let transport = TokioChildProcess::new(tokio::process::Command::new(env!("CARGO_BIN_EXE_ks")).configure(|c| {
         c.arg("mcp").arg("serve").arg("--data").arg(&root).args(["--backend", "file"]);
-        for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+        for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_EMBED_URL"] {
             c.env_remove(k);
         }
         c.env("KS_REDIS_URL", "redis://127.0.0.1:1");
@@ -657,6 +657,51 @@ fn same_connection_owner_then_reader() {
     assert_eq!(call_on(&mut c, &s.host(), Some(&owner), "ks_get", id.clone()).unwrap(), f.cards[0].render());
     // and with no key on the same connection: 401
     assert_eq!(c.rpc(&s.host(), None, "tools/list", json!({})).status, 401);
+}
+
+#[test]
+fn a_passage_goes_to_owners_and_admins_and_never_to_a_reader() {
+    let Some(r) = Redis::get() else { return };
+    let mut f = Fixture::new("passages");
+    for c in &mut f.cards {
+        c.sha256 = Some("1".repeat(64));
+    }
+    f.cards[1].scope = Scope::Private;
+    for c in &f.cards {
+        f.add(c);
+        f.add_long(&c.id, &"1".repeat(64), "Owner-only zebra detail.");
+    }
+    let o = ks(&["index", "rebuild", "--data", f.root.to_str().unwrap()], &r.env());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let keys: Vec<String> = ["owner", "admin", "reader"].iter().map(|k| r.issue(k, &f.root).1).collect();
+    let s = serve(&f.root, &["--min-role", "admin"], &r.env());
+    for k in &keys[..2] {
+        let v = search(&s, Some(k), &[], "zebra");
+        assert_eq!(ids(&v).len(), 3, "{v}");
+        assert_eq!(v["candidates"][0]["passage"], json!({"text": "Owner-only zebra detail.", "by": "words"}));
+    }
+    // a pool that readers may be served from holds public cards only when the server starts; this one turns private after
+    f.cards[1].scope = Scope::Public;
+    f.add(&f.cards[1]);
+    let o = ks(&["index", "rebuild", "--data", f.root.to_str().unwrap()], &r.env());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let s = serve(&f.root, &[], &r.env());
+    f.cards[1].scope = Scope::Private;
+    f.add(&f.cards[1]);
+    let o = ks(&["index", "rebuild", "--data", f.root.to_str().unwrap()], &r.env());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // a word that is only in long summaries finds nothing for a reader, and what the cards find comes in card order
+    assert!(ids(&search(&s, Some(&keys[2]), &[], "zebra")).is_empty(), "a reader can probe the long summaries");
+    f.add_long(&f.cards[2].id, &"1".repeat(64), &"ttl ".repeat(50));
+    let o = ks(&["index", "rebuild", "--data", f.root.to_str().unwrap()], &r.env());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v = search(&s, Some(&keys[2]), &[], "ttl");
+    let cards = ks_core::pool::load_pool(&f.root.join("cards")).unwrap().cards;
+    let q = ks_core::collect::Query { qid: "q".into(), query: "ttl".into(), terms: None };
+    let vocab = ks_core::vocab::Vocab::from_json(VOCAB, "t").unwrap();
+    let want: Vec<String> = ks_core::collect::collect_ranked(&cards, &vocab, &[q], usize::MAX).remove(0).found.into_iter().filter(|x| x.card.scope == Scope::Public).map(|x| x.card.id).collect();
+    assert_eq!((ids(&v), want.len()), (want.clone(), 2));
+    assert!(!v.to_string().contains("passage"), "{v}");
 }
 
 #[test]

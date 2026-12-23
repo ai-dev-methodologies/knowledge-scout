@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 fn ks(args: &[&str], env: &[(&str, &str)], stdin: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_ks"));
     c.args(args);
-    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_EMBED_URL"] {
         c.env_remove(k);
     }
     c.env("KS_REDIS_URL", "redis://127.0.0.1:1");

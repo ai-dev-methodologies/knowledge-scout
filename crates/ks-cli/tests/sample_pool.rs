@@ -19,7 +19,7 @@ fn ks(args: &[&dyn AsRef<std::ffi::OsStr>], env: &[(&str, &str)]) -> Output {
     for a in args {
         c.arg(a.as_ref());
     }
-    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_EMBED_URL"] {
         c.env_remove(k);
     }
     // A dead port unless the test names a Redis: nothing else on this machine can be reached by accident.

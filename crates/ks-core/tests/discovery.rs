@@ -1247,7 +1247,7 @@ fn novelty_over_the_card_files_is_the_share_of_title_words_the_best_card_has() {
 fn novelty_over_the_redis_index_agrees_with_the_card_files() {
     let Some(url) = ks_core::testkit::test_redis_url() else { return };
     let prefix = format!("kstest-discovery-{}:", std::process::id());
-    let fp = ks_core::index::Fingerprints { vocab_fp: "v".into(), cards_fp: "c".into() };
+    let fp = ks_core::index::Fingerprints { vocab_fp: "v".into(), cards_fp: "c".into(), long_fp: "l".into() };
     let mut index = ks_core::index::Index::connect(&url, &prefix).unwrap();
     index.rebuild_with(&[have_card()], &empty_vocab(), None, &fp).unwrap();
     let checked = index.check_fresh(&fp, "rebuild").unwrap();
@@ -1286,7 +1286,7 @@ fn novelty_takes_the_most_similar_of_the_top_cards_not_the_top_ranked_one() {
 fn novelty_over_the_redis_index_takes_the_most_similar_of_the_top_cards() {
     let Some(url) = ks_core::testkit::test_redis_url() else { return };
     let prefix = format!("kstest-discovery-near-{}:", std::process::id());
-    let fp = ks_core::index::Fingerprints { vocab_fp: "v".into(), cards_fp: "c".into() };
+    let fp = ks_core::index::Fingerprints { vocab_fp: "v".into(), cards_fp: "c".into(), long_fp: "l".into() };
     let (cards, vocab) = near_duplicate_pool();
     let mut index = ks_core::index::Index::connect(&url, &prefix).unwrap();
     index.rebuild_with(&cards, &vocab, None, &fp).unwrap();

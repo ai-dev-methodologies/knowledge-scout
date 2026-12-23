@@ -14,8 +14,8 @@ A small HTTP mode of the same `ks` engine, so that a person who is not on the ma
 
   | Role | `ks_search` and `ks_get` |
   | --- | --- |
-  | `reader` | Only cards with `scope: public`. `ks_get` returns a fixed list of fields: `id`, `title`, `summary`, `problems`, `limits`, `evidence_type`, `entities`, `techniques`, `domains`, `topic`, `published_at`. No source URL, source path, or card key. |
-  | `admin`, `owner` | The full card Markdown, including source fields, followed by the long summary of the article when there is one. |
+  | `reader` | Only cards with `scope: public`. `ks_get` returns a fixed list of fields: `id`, `title`, `summary`, `problems`, `limits`, `evidence_type`, `entities`, `techniques`, `domains`, `topic`, `published_at`. No source URL, source path, or card key. `ks_search` ranks by the cards alone: what only a long summary says neither finds a card nor changes the order. |
+  | `admin`, `owner` | The full card Markdown, including source fields, followed by the long summary of the article when there is one. `ks_search` results that a passage of a long summary found carry that `passage`. |
 
 - **Closed by default.** The server refuses to start on a non-loopback address unless at least one valid key exists, and refuses `--no-auth` on any non-loopback address. If the key store cannot be reached, requests are rejected (HTTP 503) and no tool runs. Requests carry a Host and Origin check.
 

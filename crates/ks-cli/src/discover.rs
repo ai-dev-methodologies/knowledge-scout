@@ -17,7 +17,7 @@ use ks_core::discovery::provider::{ExecProvider, PollEnd, PollItem, PollRequest,
 use ks_core::discovery::schedule;
 use ks_core::discovery::stats::stats;
 use ks_core::discovery::store::{append_jsonl, Decision, Dir, Lock, QueueState, State};
-use ks_core::index::{cards_fingerprint, Fingerprints, Index};
+use ks_core::index::{cards_fingerprint, Index};
 use ks_core::vocab::Vocab;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -284,8 +284,7 @@ fn novelty(dir: &Dir, st: &State) -> (Box<dyn Novelty>, String) {
             NoveltyBackend::File => (Box::new(CardsNovelty { cards: ks_core::pool::load_pool(&data.join("cards"))?.cards, vocab }), "cards (file)".into()),
             _ => {
                 let mut index = Index::from_env()?;
-                let now = Fingerprints { vocab_fp, cards_fp: cards_fingerprint(&data.join("cards"))? };
-                let checked = index.check_fresh(&now, &crate::rebuild_hint(&data, &vocab_path))?;
+                let checked = index.check_cards_fresh(&vocab_fp, &cards_fingerprint(&data.join("cards"))?, &crate::rebuild_hint(&data, &vocab_path))?;
                 (Box::new(IndexNovelty { index, checked, vocab, failed: None }), "index (redis)".into())
             }
         })

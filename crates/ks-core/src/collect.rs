@@ -1,5 +1,6 @@
 //! Candidate collection (port of collect_candidates.mjs).
 use crate::normalize::{js_cmp, js_len, js_trim};
+use crate::passages::PassageHit;
 use crate::{card::Card, vocab::Vocab, Error, Result};
 use regex::Regex;
 use serde::Serialize;
@@ -23,6 +24,9 @@ pub struct Candidate {
     pub matched_terms: Vec<String>,
     pub text_hits: Vec<String>,
     pub rank: usize,
+    /// The passage of the long summary that found the card, if one did (see `passages`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passage: Option<PassageHit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -239,6 +243,8 @@ pub struct Found {
     pub matched_terms: Vec<String>,
     pub text_hits: Vec<String>,
     pub rank: usize,
+    /// See `Candidate::passage`. A card only a passage found has no `matched_terms` and no `text_hits`.
+    pub passage: Option<PassageHit>,
 }
 
 /// The ranked candidates of one query and the size of the searched pool.
@@ -259,7 +265,15 @@ impl Ranking {
             candidates: self
                 .found
                 .into_iter()
-                .map(|f| Candidate { card_key: f.card.card_key, path: f.card.source_path, title: f.card.title, matched_terms: f.matched_terms, text_hits: f.text_hits, rank: f.rank })
+                .map(|f| Candidate {
+                    card_key: f.card.card_key,
+                    path: f.card.source_path,
+                    title: f.card.title,
+                    matched_terms: f.matched_terms,
+                    text_hits: f.text_hits,
+                    rank: f.rank,
+                    passage: f.passage,
+                })
                 .collect(),
             unknown_terms: self.unknown_terms,
         }
@@ -395,7 +409,7 @@ pub fn rank_entries(entries: &[&Entry], terms: &QueryTerms, n: usize, limit: usi
             .then(x.rarest.cmp(&y.rarest))
             .then_with(|| js_cmp(&x.e.card.card_key, &y.e.card.card_key))
     });
-    ranked.into_iter().take(limit).enumerate().map(|(i, r)| Found { card: r.e.card.clone(), matched_terms: r.matched, text_hits: r.hits, rank: i + 1 }).collect()
+    ranked.into_iter().take(limit).enumerate().map(|(i, r)| Found { card: r.e.card.clone(), matched_terms: r.matched, text_hits: r.hits, rank: i + 1, passage: None }).collect()
 }
 
 /// Candidate pool = cards with `skip_reason` null, ranked as described on [`rank_entries`].

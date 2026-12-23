@@ -11,8 +11,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use ks_core::auth::{KeyStore, Role};
 use ks_core::card::{card_id, card_key_of, parse_kit_line, Card, Scope};
 use ks_core::collect::{collect, md_paths, parse_queries};
-use ks_core::index::{cards_fingerprint, Application, Fingerprints, Index};
+use ks_core::index::{Application, Fingerprints, Index};
 use ks_core::normalize::js_trim;
+use ks_core::passages::{env_embedder, PassageSearch, PassageSet, VectorCache, MIN_VECTOR_SHARE};
 use ks_core::pool::{load_pool, ExcludedKind, Pool};
 use ks_core::validate::validate_card;
 use ks_core::vocab::Vocab;
@@ -163,6 +164,9 @@ struct RebuildArgs {
     /// Refuse to rebuild (exit 1, nothing written to Redis) when any card file is excluded; by default excluded files are reported and skipped
     #[arg(long)]
     strict: bool,
+    /// File that keeps the vectors (bge-m3) of the long-summary passages; missing ones are embedded and added when KS_EMBED_URL names a local server. Default <data>/.cache/passages-bge-m3.vec
+    #[arg(long)]
+    vectors: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -489,9 +493,10 @@ fn search(a: SearchArgs) -> Result<ExitCode> {
         Backend::Redis => {
             let mut idx = Index::from_env()?;
             // fail closed: never search an index built from other vocabulary or card files than the ones in use now
-            let now = Fingerprints { vocab_fp, cards_fp: cards_fingerprint(&a.data.join("cards"))? };
+            let now = Fingerprints::with_vocab(vocab_fp, &a.data)?;
             let checked = idx.check_fresh(&now, &rebuild_hint(&a.data, &a.vocab))?;
-            idx.search_checked(&checked, &vocab, &queries, a.limit as usize)?.into_iter().map(|r| r.into_result()).collect()
+            let ps = PassageSearch::from_env(&a.data)?;
+            idx.search_passages(&checked, &vocab, &queries, a.limit as usize, &ps)?.into_iter().map(|r| r.into_result()).collect()
         }
     };
     if let Some(parent) = a.out.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -514,11 +519,16 @@ pub(crate) fn rebuild_hint(data: &Path, vocab: &Path) -> String {
 /// index and switch to it (`Index::rebuild_with`). Excluded files are listed under `excluded` and summed up on stderr;
 /// they never stop the rebuild unless `--strict` is given, which refuses it and leaves the serving index alone.
 fn rebuild(a: RebuildArgs) -> Result<ExitCode> {
+    if let Some(p) = a.vectors.as_ref().filter(|p| !p.exists()) {
+        if env_embedder()?.is_none() {
+            bail!("--vectors {}: no such file; set KS_EMBED_URL to a local embedding server to create it", p.display());
+        }
+    }
     let (vocab, vocab_fp) = Vocab::load_with_fingerprint(&mcp::vocab_path(&a.data, a.vocab)?)?;
-    // fingerprint the cards before reading them: a card that changes meanwhile then makes the index read as stale.
+    // fingerprint the files before reading them: a card that changes meanwhile then makes the index read as stale.
     // Excluded files count too, so the index is current for the directory as it is, bad files included.
     let cards_dir = a.data.join("cards");
-    let fp = Fingerprints { vocab_fp, cards_fp: cards_fingerprint(&cards_dir)? };
+    let fp = Fingerprints::with_vocab(vocab_fp, &a.data)?;
     let pool = load_pool(&cards_dir)?;
     if !pool.excluded.is_empty() {
         let what = if a.strict { "failing because of --strict" } else { "they are not indexed; pass --strict to fail instead" };
@@ -529,14 +539,55 @@ fn rebuild(a: RebuildArgs) -> Result<ExitCode> {
             return Ok(ExitCode::from(1));
         }
     }
-    let report = Index::from_env()?.rebuild_with(&pool.cards, &vocab, Some(&a.data), &fp)?;
+    let passages = if a.data.join("long").is_dir() { Some(passages(&a.data, a.vectors, &pool)?) } else { None };
+    let report = match &passages {
+        Some((set, _)) => Index::from_env()?.rebuild_with_passages(&pool.cards, &vocab, Some(&a.data), &fp, set)?,
+        None => Index::from_env()?.rebuild_with(&pool.cards, &vocab, Some(&a.data), &fp)?,
+    };
     if let Some(e) = &report.cleanup_error {
         eprintln!("ks index rebuild: warning: {e}");
     }
     let mut v = serde_json::to_value(report)?;
+    if let Some((set, embedded)) = &passages {
+        v["passages"] = json!(set.len());
+        v["with_vector"] = json!(set.with_vector());
+        v["embedded"] = json!(embedded);
+        if !set.is_empty() && !set.meaning() {
+            let notice = format!(
+                "meaning search is off: {} of {} passages have a vector and at least {:.0}% must; set KS_EMBED_URL to a local embedding server (or name a vector file with --vectors) and run `ks index rebuild` again",
+                set.with_vector(),
+                set.len(),
+                MIN_VECTOR_SHARE * 100.0
+            );
+            eprintln!("ks index rebuild: {notice}");
+            v["notice"] = json!(notice);
+        }
+    }
     v["excluded"] = json!(excluded_json(&pool));
     print_json(&v);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The passages of the pool's long summaries with the vectors kept in the vector file, after embedding the missing ones
+/// when `KS_EMBED_URL` is set; and how many were embedded. Embedding tens of thousands of passages takes longer than the
+/// rebuild lock lives, so this runs before the rebuild takes it. A failure only leaves passages to be found by words.
+fn passages(data: &Path, vectors: Option<PathBuf>, pool: &Pool) -> Result<(PassageSet, usize)> {
+    let embedder = env_embedder()?;
+    let cache = VectorCache::open(&vectors.unwrap_or_else(|| data.join(".cache/passages-bge-m3.vec")), embedder.is_some())?;
+    let mut set = PassageSet::load(data, &pool.cards, cache, embedder.is_some())?;
+    let Some(e) = embedder else { return Ok((set, 0)) };
+    Index::from_env()?; // fail before the long part when Redis is not reachable
+    let mut told = 0;
+    let (embedded, failure) = set.embed_missing(&e, &mut |done, of| {
+        if done / 1600 > told {
+            told = done / 1600;
+            eprintln!("ks index rebuild: embedded {done} of {of} passages");
+        }
+    });
+    if let Some(m) = failure {
+        eprintln!("ks index rebuild: warning: {} of {} passages have no vector and are found by words only ({m}); the next rebuild tries again", set.len() - set.with_vector(), set.len());
+    }
+    Ok((set, embedded))
 }
 
 fn record(r: RecordCmd) -> Result<ExitCode> {

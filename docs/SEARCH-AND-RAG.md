@@ -6,8 +6,8 @@
 
 RAG (retrieval-augmented generation) means: search first, then let an AI read what the search found. In that broad sense knowledge-scout is RAG. It differs from the common recipe in two ways:
 
-- **What it searches.** Short knowledge cards (title, problems, limits, evidence type, tags), not chunks of the raw articles.
-- **How it searches.** Controlled-vocabulary tags and exact text matches (keyword search). The default engine uses no embeddings and no vector database. The experimental `ks fusion` ranker can add a local CPU embedding (FLOAT16 vectors stored in Redis hashes, no vector index); see [FUSION.md](FUSION.md). The AI session reads the candidates and judges them, so the server only counts matches and needs no model.
+- **What it searches.** Short knowledge cards (title, problems, limits, evidence type, tags) and passages of the long summaries, not chunks of the raw articles.
+- **How it searches.** Controlled-vocabulary tags and exact text matches (keyword search). With a local embedding server (`KS_EMBED_URL`) the passages are also found by meaning; without one, words are enough. There is no separate vector database. The experimental `ks fusion` ranker can add a local CPU embedding (FLOAT16 vectors stored in Redis hashes, no vector index); see [FUSION.md](FUSION.md). The AI session reads the candidates and judges them, so the server needs no language model.
 
 So the real question is not "RAG or not" but "what finds the candidates". The rest of this page says when this choice works, where it fails, and what to switch to.
 
@@ -34,7 +34,7 @@ So the real question is not "RAG or not" but "what finds the candidates". The re
 
 - **Different wording is missed.** In our own evaluation, 47 of 59 expected cards (79.7%) were among the 40 candidates. All 12 misses had no matched term and no matched text at all. For queries that ask to borrow a technique for a different purpose, 17 of 24 (70.8%) were found.
 - **Conditions of that number.** 50 queries, 59 expected cards, a private evaluation set, one judge, one run, so the margin is large (roughly 9 percentage points). The search terms were chosen with the vocabulary list in view. The real `/ks:search` skill does not show the list, so real use is likely lower; it has not been measured. In one logged real use, 9 of 12 query terms were not in the vocabulary.
-- **Not on a card, not found.** Details dropped when an article was shortened to a card cannot be found by any card search. Articles that were never turned into cards cannot be found at all.
+- **Not in a card or a long summary, not found.** Details both leave out cannot be found by any search here. Articles that were never turned into cards cannot be found at all.
 - **The vocabulary needs care.** New cards bring new terms, and a changed vocabulary means rebuilding the index and restarting the MCP server.
 - **Ranking is lexical.** Cards are scored BM25-style (rare terms and words weigh more, title words more again; see [ARCHITECTURE.md](../ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)). Words still have to match: a Korean question does not reach an English title by meaning.
 - **A search takes effort.** One measured run took 58 seconds and about $0.60 of model usage. It suits a few searches a day by a person.
@@ -69,12 +69,12 @@ Redis already has the pieces. Its documentation recommends a FLAT vector index u
 One Redis holds every index; the files stay the source of truth (see [ARCHITECTURE.md](../ARCHITECTURE.md#2-data-one-card--one-md-file)).
 
 1. **Done:** the long summary of each card is canonical data, and `ks_get` returns it with the card, so the session can answer from it.
-2. **Next, if the measurement supports it:** index the long summaries in passages, find by words, group the hits by card, and return the matching passage.
-3. **After that, if it adds a clear gain:** embeddings for the passages in the same Redis, computed only for changed text. Without the embedding server, search goes on with words alone.
+2. **Done:** the long summaries are indexed in passages and found by words. The hits are grouped by card, merged with the card ranking, and the matching passage is returned.
+3. **Done:** embeddings for the passages in the same Redis, computed only for changed text. Without the embedding server, search goes on with words alone. On 18,746 cards and 57 detail questions the merged ranking put the article with the answer in the top 10 for 70%, against 53% with the card ranking alone (a private set; a model wrote the questions).
 
 **TO-BE: a separate vector database.** Not planned now: tens of thousands of passages fit a FLAT index in Redis. Re-open this when one of these holds: more than about 1 million vectors; tens of queries per second; the vectors no longer fit in the server's memory next to the card index; or search with a FLAT index takes longer than 200 ms at p95 and HNSW in Redis does not fix it. The move would replace only the derived index: files, ids and the MCP tools stay as they are.
 
-**Backlog notice: `FT.HYBRID` (keyword plus vector hybrid search) is on the backlog and will be provided later.** knowledge-scout does not use it, or any vector search, today.
+**Backlog notice: `FT.HYBRID` (keyword plus vector hybrid search) is on the backlog and will be provided later.** knowledge-scout does not use it today: it runs the word and the vector search as separate queries and merges the rankings itself.
 
 ## External references
 

@@ -29,15 +29,15 @@ flowchart TB
     end
     C --> D & E
     D & V --> F
-    E -.-> G
-    E -.-> H
+    E --> G
+    E --> H
     F --> S
-    G -.-> S
-    H -.-> S
+    G --> S
+    H --> S
     E -->|"comes with an opened card"| X
 ```
 
-Solid lines work today. Dotted lines come next.
+Every line works today. The meaning index needs a local embedding server; without one, search goes by words.
 
 ## Step by step
 
@@ -47,8 +47,8 @@ Solid lines work today. Dotted lines come next.
 | 2. Check and store | The format is checked and the files are stored | None | `ks card validate`, `ks card import` | Works |
 | 3. Index cards | Card terms and words go into Redis | None | `ks index rebuild` | Works |
 | 4. Open a card with its long summary | `ks_get` appends the long summary to the card | None | `ks mcp serve` | Works |
-| 5. Passage word index | Long summaries are split and found by words | None | Planned as a default part of `ks` | Next |
-| 6. Passage meaning index | Passages are embedded and found by meaning | None (local model) | Planned as a default part of `ks`. Without the model, everything up to step 5 still works | After that |
+| 5. Passage word index | Long summaries are split and found by words | None | `ks index rebuild`, `ks search`, `ks_search`; on when there is a `long/` directory | Works |
+| 6. Passage meaning index | Passages are embedded and found by meaning | None (local model) | The same commands, with `KS_EMBED_URL` naming a local embedding server. Without it, everything up to step 5 still works | Works |
 | 7. Answer | The passages are read and answered from, with sources | Session usage | The AI session (Claude Code) | Works |
 
 ## Long summary and card
@@ -63,7 +63,7 @@ Both use the same `id` and are tied to the article by its hash (`sha256`). When 
 1. A long summary is cut into passages of about 1,200 characters that overlap by about 200. Each passage starts with the article's title.
 2. The word index uses English words and two-character pieces of Korean, so a word is found with any particle attached.
 3. The meaning index uses a local embedding model (bge-m3), so different wording is found when the meaning is close.
-4. The two rankings are merged, and passages of one article are grouped.
+4. An article ranks by its best passage. The card ranking and the two passage rankings are merged, and a result shows the part of the passage that matched. This is for owners and admins; a reader key gets the card ranking alone.
 
 Word search is good at exact names and meaning search at rephrased questions, so both are used.
 
@@ -73,10 +73,12 @@ These numbers come from a private experiment (2026-12-22). A model wrote 57 ques
 
 | Method | In the top 10 |
 |---|---|
-| Card word search (today) | 70% |
+| Card word search | 70% |
 | Cards + long summary word search | 77% |
 | Source passages, meaning search | 82% |
 | Long summaries, word + meaning search | 86% |
+
+On the full pool of 18,746 cards the same 57 questions gave 53% with the card search alone and 70% with cards and passages merged by words and meaning (2026-12-23), which is what `ks search` does now.
 
 The full answer was on the card for 4 to 5 of the 57 questions and in the long summary for all 57 (two models judged this separately).
 
@@ -85,7 +87,7 @@ The full answer was on the card for 4 to 5 of the 57 questions and in the long s
 ## Rules for running it
 
 - **Edit files only.** Redis is rebuilt from them. When the files and the index differ, `ks` refuses to search and prints the rebuild command.
-- **Recompute only what changed.** An embedding is reused while the passage text and the model name stay the same (applies from step 6).
+- **Recompute only what changed.** An embedding is reused while the passage text and the model name stay the same. The vectors are kept in `<data>/.cache/passages-bge-m3.vec`; leave that directory out of version control.
 - **It works without embeddings.** When the model server is down, word search goes on.
 - **Access.** Long summaries go to owners and admins only. A reader key gets a fixed list of card fields.
 - **Measure before changing.** Compare the same questions before and after a change to the index or the ranking ([eval](eval.md)).

@@ -22,6 +22,13 @@
 //!   `search_checked`);
 //! * one build per rebuild: the RediSearch index `<P>idx:v<schema>:<ms>-<rand>` over the JSON documents
 //!   `<P>doc:v<schema>:<ms>-<rand>:<card id>`;
+//! * the passages of the long summaries (`passages`), only when the pool has any: beside the documents of the same build,
+//!   under `<doc_prefix>`, `passages` (string: card, start, length and vector key of each passage) and `words` (HASH: token ->
+//!   posting list), written, switched to and removed with the build. No passage text is stored: results read the files;
+//! * `<P>vec:<vector key>` (HASH: one FLOAT16 vector) under the FLAT index `<P>idx:vec`. The key is made of the passage text
+//!   and the vector itself, so a key never changes its vector and builds share them: a rebuild adds the ones that are missing, and the sweep (or the cleanup of a failed rebuild) removes
+//!   the ones the serving build does not use. A second copy during each rebuild would be most of the memory of the index.
+//!   A search skips a vector its build's table does not name;
 //! * `<P>builds` (SET): every build index that may exist, registered before it is created, so a build that crashed half
 //!   way is still found and removed;
 //! * `<P>meta-next:<tag>` (HASH, transient, one per build), `<P>rebuild-lock` (string with a TTL), `<P>apply` (the
@@ -35,20 +42,24 @@
 //! one index `<P>idx` over `<P>card:<id>`, rebuilt in place) is refused by `check_fresh` and removed by the next rebuild.
 use crate::card::Card;
 use crate::collect::{card_terms, common_terms, countable, md_paths, query_terms, rank_entries, unknown_terms, Entry, Found, Query, QueryTerms, Ranking, NON_WORD};
+use crate::fusion::payload::to_f16_bytes;
+use crate::fusion::switch::Begin;
+use crate::passages::{query_tokens, rrf, PassageHit, PassageSearch, PassageSet, Table, CARD_TOP, DIM, MODEL, TOP};
 use crate::vocab::Vocab;
 use crate::{Error, Result};
 use redis::{Connection, Value};
 use serde::Serialize;
 use serde_json::{json, Map};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The index layout this binary writes and reads (see the module docs). `check_fresh` and `check_schema` refuse an index
 /// whose meta records another version: bump it whenever the key layout, the document shape or the candidate query
 /// changes, so an index built by another `ks` is rebuilt instead of silently searched.
-pub const SCHEMA_VERSION: &str = "2";
+pub const SCHEMA_VERSION: &str = "3";
 pub const VERDICTS: [&str; 5] = ["A", "B", "C", "excluded", "unknown"];
 pub const OUTCOMES: [&str; 3] = ["success", "failed", "partial"];
 pub const MAX_TEXT_BYTES: usize = 2048;
@@ -57,6 +68,10 @@ const DEFAULT_PREFIX: &str = "ks:";
 const TEXT_FIELDS: [&str; 5] = ["title", "summary", "problems", "limits", "elements"];
 const PAGE: usize = 1000;
 const BATCH: usize = 500;
+/// How many passages the first vector query asks for; more are fetched while they belong to fewer than `TOP` cards.
+const NEAREST: usize = 400;
+/// The vector index, under the key prefix.
+const VECTORS: &str = "idx:vec";
 /// How long `<prefix>rebuild-lock` lives. A rebuild of about a thousand cards takes well under a second, and even a
 /// pool twenty times larger takes seconds; one Redis call may wait up to the 300 s read timeout before it fails.
 /// 15 minutes outlasts any rebuild that can still succeed by a wide margin, and is the longest a crashed `ks` (which
@@ -93,7 +108,7 @@ impl Build {
         Ok(Build { index: format!("{prefix}idx:{tag}"), docs: format!("{prefix}doc:{tag}:") })
     }
 
-    /// The build a meta names, if it names one (index schema 2 always does).
+    /// The build a meta names, if it names one (index schema 2 and later always do).
     fn of_meta(meta: &BTreeMap<String, String>) -> Option<Build> {
         Some(Build { index: meta.get("index")?.clone(), docs: meta.get("doc_prefix")?.clone() })
     }
@@ -148,11 +163,20 @@ pub struct Index {
     con: Connection,
     prefix: String,
     search_config_checked: bool,
+    /// The passage table of the build last searched, with that build's document prefix.
+    passage_table: Option<(String, Arc<Table>)>,
 }
 
 /// The `meta` that `check_fresh` accepted, for `search_checked`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked(BTreeMap<String, String>);
+
+impl Checked {
+    /// A number the build recorded in `meta` (`passages`, `passage_vectors`); 0 when it recorded none.
+    pub fn count(&self, field: &str) -> usize {
+        self.0.get(field).and_then(|v| v.parse().ok()).unwrap_or(0)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RebuildReport {
@@ -166,7 +190,7 @@ pub struct RebuildReport {
     pub cleanup_error: Option<String>,
 }
 
-/// What an index was built from, as two cheap fingerprints: `rebuild_with` stores them in `meta`, `check_fresh` compares
+/// What an index was built from, as three cheap fingerprints: `rebuild_with` stores them in `meta`, `check_fresh` compares
 /// them with the files as they are now, so a search never runs against an index that no longer matches its inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprints {
@@ -174,14 +198,28 @@ pub struct Fingerprints {
     pub vocab_fp: String,
     /// sha256 (hex) over the sorted card file list with each file's size and modification time (see `cards_fingerprint`).
     pub cards_fp: String,
+    /// The same over the long summaries under `<data>/long`; a missing directory counts as an empty one.
+    pub long_fp: String,
 }
 
 impl Fingerprints {
-    /// Fingerprints of the files as they are on disk now. Take them before reading the files for a rebuild: a file that
-    /// changes in between then makes the index read as stale instead of passing as current.
-    pub fn of_files(vocab_file: &Path, cards_dir: &Path) -> Result<Fingerprints> {
+    /// Fingerprints of the vocabulary file and of the files under the data directory (`cards/`, `long/`) as they are on
+    /// disk now. Take them before reading the files for a rebuild: a file that changes in between then makes the index
+    /// read as stale instead of passing as current.
+    pub fn of_files(vocab_file: &Path, data: &Path) -> Result<Fingerprints> {
         let bytes = std::fs::read(vocab_file).map_err(|e| Error::msg(format!("{}: cannot read vocabulary ({e})", vocab_file.display())))?;
-        Ok(Fingerprints { vocab_fp: hex::encode(Sha256::digest(bytes)), cards_fp: cards_fingerprint(cards_dir)? })
+        Fingerprints::with_vocab(hex::encode(Sha256::digest(bytes)), data)
+    }
+
+    /// `of_files` for a vocabulary that is already loaded (`Vocab::load_with_fingerprint`).
+    pub fn with_vocab(vocab_fp: String, data: &Path) -> Result<Fingerprints> {
+        let (cards, long) = (data.join("cards"), data.join("long"));
+        // both directories hold tens of thousands of files and every search stats them all, so they go side by side
+        let (cards_fp, long_fp) = std::thread::scope(|s| {
+            let long = s.spawn(|| if long.is_dir() { cards_fingerprint(&long) } else { Ok(hex::encode(Sha256::digest(b""))) });
+            (cards_fingerprint(&cards), long.join().expect("the fingerprint thread does not panic"))
+        });
+        Ok(Fingerprints { vocab_fp, cards_fp: cards_fp?, long_fp: long_fp? })
     }
 }
 
@@ -343,7 +381,7 @@ impl Index {
         let client = redis::Client::open(url).map_err(rerr)?;
         let con = client.get_connection_with_timeout(Duration::from_secs(5)).map_err(rerr)?;
         con.set_read_timeout(Some(Duration::from_secs(300))).map_err(rerr)?;
-        Ok(Index { con, prefix: prefix.to_string(), search_config_checked: false })
+        Ok(Index { con, prefix: prefix.to_string(), search_config_checked: false, passage_table: None })
     }
 
     /// `KS_REDIS_URL`, or `redis://[:KS_REDIS_PASSWORD@]KS_REDIS_HOST:KS_REDIS_PORT` (127.0.0.1:6379 by default).
@@ -420,13 +458,18 @@ impl Index {
     /// rebuild time is the one `search` must be given: after the vocabulary changes, rebuild.
     /// The `meta` written here has no fingerprints, so `check_fresh` refuses it; `ks` uses `rebuild_with`.
     pub fn rebuild(&mut self, cards: &[Card], vocab: &Vocab, data_dir: Option<&Path>) -> Result<RebuildReport> {
-        self.rebuild_inner(cards, vocab, data_dir, None)
+        self.rebuild_inner(cards, vocab, data_dir, None, None)
     }
 
     /// `rebuild`, and record `fp` (the fingerprints of the vocabulary file and card files that `cards` and `vocab` were
     /// read from, taken before reading them) in `meta` for `check_fresh`.
     pub fn rebuild_with(&mut self, cards: &[Card], vocab: &Vocab, data_dir: Option<&Path>, fp: &Fingerprints) -> Result<RebuildReport> {
-        self.rebuild_inner(cards, vocab, data_dir, Some(fp))
+        self.rebuild_inner(cards, vocab, data_dir, Some(fp), None)
+    }
+
+    /// `rebuild_with`, and index the passages of the cards' long summaries (`PassageSet::load` over the same cards).
+    pub fn rebuild_with_passages(&mut self, cards: &[Card], vocab: &Vocab, data_dir: Option<&Path>, fp: &Fingerprints, passages: &PassageSet) -> Result<RebuildReport> {
+        self.rebuild_inner(cards, vocab, data_dir, Some(fp), Some(passages))
     }
 
     /// Take `<prefix>rebuild-lock` (`SET NX PX` with a fresh random token) and return the token for `unlock_rebuild`.
@@ -452,9 +495,9 @@ impl Index {
         Ok(n == 1)
     }
 
-    fn rebuild_inner(&mut self, cards: &[Card], vocab: &Vocab, data_dir: Option<&Path>, fp: Option<&Fingerprints>) -> Result<RebuildReport> {
+    fn rebuild_inner(&mut self, cards: &[Card], vocab: &Vocab, data_dir: Option<&Path>, fp: Option<&Fingerprints>, passages: Option<&PassageSet>) -> Result<RebuildReport> {
         let token = self.lock_rebuild()?;
-        let res = self.rebuild_locked(&token, cards, vocab, data_dir, fp);
+        let res = self.rebuild_locked(&token, cards, vocab, data_dir, fp, passages);
         let unlocked = self.unlock_rebuild(&token);
         let report = res?;
         match unlocked {
@@ -464,7 +507,8 @@ impl Index {
         }
     }
 
-    fn rebuild_locked(&mut self, token: &str, cards: &[Card], vocab: &Vocab, data_dir: Option<&Path>, fp: Option<&Fingerprints>) -> Result<RebuildReport> {
+    fn rebuild_locked(&mut self, token: &str, cards: &[Card], vocab: &Vocab, data_dir: Option<&Path>, fp: Option<&Fingerprints>, passages: Option<&PassageSet>) -> Result<RebuildReport> {
+        let passages = passages.filter(|p| !p.is_empty());
         let mut seen: HashSet<&str> = HashSet::new();
         let unique: Vec<&Card> = cards.iter().filter(|c| seen.insert(c.id.as_str())).collect();
         let docs: Vec<(String, serde_json::Value)> = unique.iter().map(|c| (c.id.clone(), doc(c, vocab))).collect();
@@ -479,22 +523,36 @@ impl Index {
         if let Some(fp) = fp {
             fields.push(("vocab_fp", fp.vocab_fp.clone()));
             fields.push(("cards_fp", fp.cards_fp.clone()));
+            fields.push(("long_fp", fp.long_fp.clone()));
         }
-        let cleanup_error = self.build_and_switch(token, &docs, eligible, fields)?;
+        if let Some(p) = passages {
+            fields.push(("passages", p.len().to_string()));
+            fields.push(("passage_vectors", p.with_vector().to_string()));
+            fields.push(("passage_model", MODEL.to_string()));
+        }
+        let cleanup_error = self.build_and_switch(token, &docs, eligible, passages, fields)?;
         Ok(RebuildReport { cards: docs.len(), eligible, git_sha: sha, cleanup_error })
     }
 
     /// Write `docs` (card id, document) into a new build, verify it holds `docs.len()` documents of which `eligible` are
-    /// eligible, and switch `meta` to it (`meta_fields` plus the build's `index` and `doc_prefix`). Any failure up to
+    /// eligible (and `passages`, whole), and switch `meta` to it (`meta_fields` plus the build's `index` and `doc_prefix`). Any failure up to
     /// and including the switch removes the new build and returns the error: the build that served keeps serving. After
     /// the switch the other builds are dropped; a failure there is returned as `Ok(Some(message))`.
-    fn build_and_switch(&mut self, token: &str, docs: &[(String, serde_json::Value)], eligible: usize, mut meta_fields: Vec<(&str, String)>) -> Result<Option<String>> {
+    fn build_and_switch(&mut self, token: &str, docs: &[(String, serde_json::Value)], eligible: usize, passages: Option<&PassageSet>, mut meta_fields: Vec<(&str, String)>) -> Result<Option<String>> {
         let b = Build::new(&self.prefix)?;
         meta_fields.push(("index", b.index.clone()));
         meta_fields.push(("doc_prefix", b.docs.clone()));
-        let built = self.write_build(&b, docs).and_then(|()| self.verify_build(&b, docs.len(), eligible)).and_then(|()| self.write_meta(token, &b, &meta_fields));
+        let built = self
+            .write_build(&b, docs)
+            .and_then(|()| self.verify_build(&b, docs.len(), eligible))
+            .and_then(|()| passages.map_or(Ok(()), |p| self.write_passages(token, &b, p)))
+            .and_then(|()| self.write_meta(token, &b, &meta_fields));
         if let Err(e) = built {
-            return Err(match self.remove_build(&b) {
+            let removed = self.remove_build(&b);
+            if passages.is_some() {
+                let _ = self.sweep_vectors(token); // what it leaves serves nobody and goes with the next rebuild
+            }
+            return Err(match removed {
                 Ok(()) => e,
                 Err(c) => Error::msg(format!("{e} (removing the unfinished build {} also failed: {c}; the next rebuild removes it)", b.index)),
             });
@@ -541,6 +599,70 @@ impl Index {
         Ok(())
     }
 
+    /// Write the passages of a build beside its documents and the vectors no earlier build left (see the module docs), and
+    /// check that all of them arrived.
+    fn write_passages(&mut self, token: &str, b: &Build, p: &PassageSet) -> Result<()> {
+        let (table, words) = (format!("{}passages", b.docs), format!("{}words", b.docs));
+        let table_bytes = p.table();
+        self.q::<()>(redis::cmd("SET").arg(&table).arg(&table_bytes))?;
+        let lists: Vec<(&str, &[u8])> = p.words().collect();
+        for chunk in lists.chunks(BATCH) {
+            self.q::<()>(redis::cmd("HSET").arg(&words).arg(chunk))?;
+        }
+        let (rows, tokens): (usize, usize) = redis::pipe().cmd("STRLEN").arg(&table).cmd("HLEN").arg(&words).query(&mut self.con).map_err(rerr)?;
+        let (mut stored, mut want) = (0, 0);
+        if p.with_vector() > 0 {
+            let (index, vec) = (self.k(VECTORS), self.k("vec:"));
+            if !self.q::<Vec<String>>(&redis::cmd("FT._LIST"))?.contains(&index) {
+                // vectors without an index serve nobody; the index starts over an empty prefix, so its counts are final
+                self.unlink_locked(token, &format!("{}*", glob_escape(&vec)), |_| true)?;
+                let mut create = redis::cmd("FT.CREATE");
+                create.arg(&index).arg("ON").arg("HASH").arg("PREFIX").arg(1).arg(&vec).arg("SCHEMA");
+                create.arg("v").arg("VECTOR").arg("FLAT").arg(6).arg("TYPE").arg("FLOAT16").arg("DIM").arg(DIM).arg("DISTANCE_METRIC").arg("COSINE");
+                self.q::<()>(&create)?;
+            }
+            want = self.search_total(&index, "*")?;
+            for chunk in p.vectors().chunks(BATCH) {
+                let mut exist = redis::pipe();
+                for (key, _) in chunk {
+                    exist.cmd("EXISTS").arg(format!("{vec}{key}"));
+                }
+                let exist: Vec<bool> = exist.query(&mut self.con).map_err(rerr)?;
+                let mut pipe = redis::pipe();
+                for ((key, v), _) in chunk.iter().zip(exist).filter(|(_, there)| !there) {
+                    pipe.cmd("HSET").arg(format!("{vec}{key}")).arg("v").arg(p.vector(v)?).ignore();
+                    want += 1;
+                }
+                if !pipe.is_empty() {
+                    pipe.query::<()>(&mut self.con).map_err(rerr)?;
+                }
+            }
+            stored = self.search_total(&index, "*")?;
+        }
+        if (rows, tokens, stored) != (table_bytes.len(), lists.len(), want) {
+            return Err(Error::msg(format!(
+                "redis: verification failed: the new index holds {tokens} words and {stored} vectors of the long summaries but {} and {want} were expected; the index that served before keeps serving; rebuild again",
+                lists.len()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Delete the vectors the build that serves does not use, while the lock holds `token`; their index too when it uses none.
+    fn sweep_vectors(&mut self, token: &str) -> Result<()> {
+        let (index, vec) = (self.k(VECTORS), self.k("vec:"));
+        let table = match Build::of_meta(&self.meta()?) {
+            Some(b) => self.q::<Option<Vec<u8>>>(redis::cmd("GET").arg(format!("{}passages", b.docs)))?.map(|t| Table::decode(&t)).transpose()?,
+            None => None,
+        };
+        // the keys first: that step checks the lock, so an index another rebuild has begun to fill is not dropped
+        self.unlink_locked(token, &format!("{}*", glob_escape(&vec)), |k| !table.as_ref().is_some_and(|t| t.uses(&k[vec.len()..])))?;
+        if table.is_none() {
+            self.drop_index(&index)?;
+        }
+        Ok(())
+    }
+
     /// Drop the index of `b`, delete its documents and the staged meta, and unregister it. A missing index is fine.
     fn remove_build(&mut self, b: &Build) -> Result<()> {
         self.drop_index(&b.index)?;
@@ -573,6 +695,7 @@ impl Index {
         let (docs, legacy_docs, staged) = (self.k("doc:"), self.k("card:"), self.k("meta-next:"));
         let pattern = format!("{}*", glob_escape(&self.prefix));
         self.unlink_locked(token, &pattern, |k| (k.starts_with(&docs) && !k.starts_with(&keep.docs)) || k.starts_with(&legacy_docs) || k.starts_with(&staged))?;
+        self.sweep_vectors(token)?;
         if !others.is_empty() {
             self.q::<()>(redis::cmd("SREM").arg(&builds).arg(&others))?;
         }
@@ -631,6 +754,15 @@ impl Index {
     /// could not tell a rebuild from the same files) cannot be checked and is refused too. Call it right before
     /// `search_checked` on every Redis search; the file backend has no index to go stale.
     pub fn check_fresh(&mut self, current: &Fingerprints, rebuild_hint: &str) -> Result<Checked> {
+        self.check(&current.vocab_fp, &current.cards_fp, Some(&current.long_fp), rebuild_hint)
+    }
+
+    /// `check_fresh` for a search of the cards alone (`search_checked`): a change of the long summaries does not matter.
+    pub fn check_cards_fresh(&mut self, vocab_fp: &str, cards_fp: &str, rebuild_hint: &str) -> Result<Checked> {
+        self.check(vocab_fp, cards_fp, None, rebuild_hint)
+    }
+
+    fn check(&mut self, vocab_now: &str, cards_now: &str, long_now: Option<&str>, rebuild_hint: &str) -> Result<Checked> {
         let meta = self.meta()?;
         if meta.is_empty() {
             return Err(Error::msg(format!("redis: the card index does not exist; run `{rebuild_hint}`")));
@@ -639,12 +771,13 @@ impl Index {
         if Build::of_meta(&meta).is_none() {
             return Err(Error::msg(format!("redis: the card index meta names no index; run `{rebuild_hint}`")));
         }
-        let (Some(vocab_fp), Some(cards_fp), Some(_)) = (meta.get("vocab_fp"), meta.get("cards_fp"), meta.get("build_id")) else {
+        let (Some(vocab_fp), Some(cards_fp), Some(long_fp), Some(_)) = (meta.get("vocab_fp"), meta.get("cards_fp"), meta.get("long_fp"), meta.get("build_id")) else {
             return Err(Error::msg(format!(
                 "redis: the card index was built without fingerprints or a build id (by an older `ks index rebuild`), so it cannot be checked against the vocab file and card files; run `{rebuild_hint}`"
             )));
         };
-        let changed: Vec<&str> = [("the vocab file", *vocab_fp != current.vocab_fp), ("the card files", *cards_fp != current.cards_fp)].into_iter().filter(|(_, c)| *c).map(|(what, _)| what).collect();
+        let checks = [("the vocab file", vocab_fp != vocab_now), ("the card files", cards_fp != cards_now), ("the long summaries", long_now.is_some_and(|l| long_fp != l))];
+        let changed: Vec<&str> = checks.into_iter().filter(|(_, c)| *c).map(|(what, _)| what).collect();
         if changed.is_empty() {
             return Ok(Checked(meta));
         }
@@ -719,7 +852,12 @@ impl Index {
     }
 
     fn count(&mut self, b: &Build, query: &str) -> Result<usize> {
-        Ok(self.search_cmd(b, query, 0, 0)?.0)
+        self.search_total(&b.index, query)
+    }
+
+    /// How many documents of `index` match `query`.
+    fn search_total(&mut self, index: &str, query: &str) -> Result<usize> {
+        Ok(self.search_cmd(&Build { index: index.to_string(), docs: String::new() }, query, 0, 0)?.0)
     }
 
     /// `count` of several queries in one round trip.
@@ -769,10 +907,124 @@ impl Index {
     pub fn search_checked(&mut self, checked: &Checked, vocab: &Vocab, queries: &[Query], limit: usize) -> Result<Vec<Ranking>> {
         let b = Build::of_meta(&checked.0).ok_or_else(missing_index)?;
         let out = self.search_in(&b, vocab, queries, limit);
+        self.check_unchanged(checked)?;
+        out
+    }
+
+    fn check_unchanged(&mut self, checked: &Checked) -> Result<()> {
         if self.meta()? != checked.0 {
             return Err(Error::msg("redis: the card index was rebuilt while this search ran, so its results were dropped; search again"));
         }
+        Ok(())
+    }
+
+    /// `search_checked` merged with the passages of the long summaries (`passages`): reciprocal rank fusion of the first
+    /// `CARD_TOP` cards of the card ranking, the `TOP` cards whose passages match the words best and, while the embedding
+    /// server answers, the `TOP` cards whose passages are nearest in meaning. With a limit above what the merge holds, the
+    /// rest of the card ranking follows. An index without passages gives exactly what `search_checked` gives. Never for a
+    /// reader: the text and the order both tell what the long summaries say.
+    pub fn search_passages(&mut self, checked: &Checked, vocab: &Vocab, queries: &[Query], limit: usize, ps: &PassageSearch) -> Result<Vec<Ranking>> {
+        let (passages, vectors) = (checked.count("passages"), checked.count("passage_vectors"));
+        if passages == 0 {
+            return self.search_checked(checked, vocab, queries, limit);
+        }
+        let b = Build::of_meta(&checked.0).ok_or_else(missing_index)?;
+        let out: Result<Vec<Ranking>> = queries
+            .iter()
+            .map(|q| {
+                let embedding = ps.begin(&q.query, passages, vectors); // beside the Redis round trips
+                self.search_merged(&b, vocab, q, limit, embedding, &ps.data)
+            })
+            .collect();
+        self.check_unchanged(checked)?;
         out
+    }
+
+    fn search_merged(&mut self, b: &Build, vocab: &Vocab, q: &Query, limit: usize, embedding: Option<Begin>, data: &Path) -> Result<Ranking> {
+        let mut r = self.search_in(b, vocab, std::slice::from_ref(q), limit.max(CARD_TOP))?.remove(0);
+        let table = self.passage_table(b)?;
+        let query = query_tokens(&q.query, q.terms.as_deref());
+        let words = self.word_ranking(b, &table, &query)?;
+        let meaning = match embedding.map(Begin::wait).transpose()?.and_then(|d| d.q) {
+            Some(v) => self.meaning_ranking(&table, &v)?,
+            None => vec![],
+        };
+        let ids = |l: &[(String, usize)]| l.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let ranked: Vec<String> = r.found.iter().map(|f| f.card.id.clone()).collect();
+        let mut order = rrf(&[&ranked[..ranked.len().min(CARD_TOP)], &ids(&words), &ids(&meaning)]);
+        let merged: HashSet<String> = order.iter().cloned().collect();
+        order.extend(ranked.into_iter().filter(|id| !merged.contains(id)));
+        order.truncate(limit);
+
+        let mut found: HashMap<String, Found> = r.found.drain(..).map(|f| (f.card.id.clone(), f)).collect();
+        let only_passages: Vec<String> = order.iter().filter(|id| !found.contains_key(*id)).cloned().collect();
+        for card in self.fetch_cards(b, &only_passages)? {
+            found.insert(card.id.clone(), Found { card, matched_terms: vec![], text_hits: vec![], rank: 0, passage: None });
+        }
+        let at = |l: &[(String, usize)]| l.iter().enumerate().map(|(rank, (id, p))| (id.clone(), (rank, *p))).collect::<HashMap<_, _>>();
+        let (words, meaning) = (at(&words), at(&meaning));
+        for id in &order {
+            let Some(mut f) = found.remove(id) else { continue };
+            f.rank = r.found.len() + 1;
+            // the passage of the ranking that puts the card higher
+            let hit = match (words.get(id), meaning.get(id)) {
+                (Some(w), Some(m)) => Some((if m.0 < w.0 { m.1 } else { w.1 }, "both")),
+                (Some(w), None) => Some((w.1, "words")),
+                (None, Some(m)) => Some((m.1, "meaning")),
+                (None, None) => None,
+            };
+            f.passage = hit.and_then(|(p, by)| table.shown(data, &f.card, p, &query).map(|text| PassageHit { text, by }));
+            r.found.push(f);
+        }
+        Ok(r)
+    }
+
+    fn passage_table(&mut self, b: &Build) -> Result<Arc<Table>> {
+        if let Some((_, t)) = self.passage_table.as_ref().filter(|(docs, _)| *docs == b.docs) {
+            return Ok(t.clone());
+        }
+        let bytes: Vec<u8> = self.q(redis::cmd("GET").arg(format!("{}passages", b.docs)))?;
+        let t = Arc::new(Table::decode(&bytes)?);
+        self.passage_table = Some((b.docs.clone(), t.clone()));
+        Ok(t)
+    }
+
+    /// (card id, its best passage) of the `TOP` cards by BM25 over the passages, from the words of the question and its terms.
+    fn word_ranking(&mut self, b: &Build, table: &Table, query: &BTreeSet<String>) -> Result<Vec<(String, usize)>> {
+        if query.is_empty() {
+            return Ok(vec![]);
+        }
+        let tokens: Vec<&String> = query.iter().collect();
+        let lists: Vec<Option<Vec<u8>>> = self.q(redis::cmd("HMGET").arg(format!("{}words", b.docs)).arg(&tokens))?;
+        Ok(table.top_cards(table.bm25(&lists.into_iter().flatten().collect::<Vec<_>>())?.into_iter()))
+    }
+
+    /// (card id, its nearest passage) of the `TOP` cards by cosine similarity to `v`.
+    fn meaning_ranking(&mut self, table: &Table, v: &[f32]) -> Result<Vec<(String, usize)>> {
+        let (index, vec) = (self.k(VECTORS), self.k("vec:"));
+        let mut k = NEAREST;
+        loop {
+            let mut cmd = redis::cmd("FT.SEARCH");
+            cmd.arg(&index).arg("*=>[KNN $k @v $q AS d]").arg("PARAMS").arg(4).arg("k").arg(k).arg("q").arg(to_f16_bytes(v));
+            cmd.arg("SORTBY").arg("d").arg("RETURN").arg(1).arg("d").arg("LIMIT").arg(0).arg(k).arg("DIALECT").arg(2);
+            let reply: Vec<Value> = self.q(&cmd)?;
+            let near: Vec<(String, f64)> = reply[1..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[key, fields]| {
+                    let Value::Array(f) = fields else { return None };
+                    Some((as_string(key)?.strip_prefix(&vec)?.to_string(), -as_string(f.get(1)?)?.parse::<f64>().ok()?))
+                })
+                .collect::<Option<_>>()
+                .ok_or_else(|| Error::msg("redis: unexpected FT.SEARCH reply"))?;
+            let n = near.len();
+            let top = table.top_cards(near.iter().flat_map(|(key, s)| table.passages_of(key).iter().map(|&p| (p as usize, *s))));
+            if top.len() == TOP || n < k {
+                return Ok(top);
+            }
+            k *= 4;
+        }
     }
 
     /// Same results as `collect::collect_ranked` over the cards that were indexed (see the module docs), from the build
@@ -910,9 +1162,9 @@ impl Index {
 
     /// Delete the index and every key under this prefix, including the application stream. For tests and manual cleanup.
     pub fn purge(&mut self) -> Result<()> {
-        let (set, legacy) = (self.k("builds"), self.k("idx"));
+        let (set, legacy, vectors) = (self.k("builds"), self.k("idx"), self.k(VECTORS));
         let builds: Vec<String> = self.q(redis::cmd("SMEMBERS").arg(&set))?;
-        for name in builds.iter().chain([&legacy]) {
+        for name in builds.iter().chain([&legacy, &vectors]) {
             self.drop_index(name)?;
         }
         let pat = format!("{}*", glob_escape(&self.prefix));
@@ -969,7 +1221,7 @@ mod tests {
         redis::cmd("SET").arg(&lock).arg("theirs").query::<()>(&mut con).unwrap();
         let card = Card::new("path:x");
         let vocab = Vocab::from_json(r#"{"version":1,"terms":[]}"#, "t").unwrap();
-        let e = idx.rebuild_locked("mine", &[card], &vocab, None, None).unwrap_err().to_string();
+        let e = idx.rebuild_locked("mine", &[card], &vocab, None, None, None).unwrap_err().to_string();
         assert!(e.contains("lock expired"), "{e}");
         assert_eq!(meta_of(&mut idx), vec![("build_id".to_string(), "b".to_string()), ("card_count".to_string(), "3".to_string())], "meta switched by a rebuild that lost its lock");
         assert_eq!(keys(&mut con, &format!("{prefix}doc:*")), 0, "documents of the abandoned build");
@@ -1011,7 +1263,7 @@ mod tests {
         bad["title"] = json!(5);
         let docs = vec![("aaaaaaaaaaaaaaaa".to_string(), good), ("bbbbbbbbbbbbbbbb".to_string(), bad)];
         let token = idx.lock_rebuild().unwrap();
-        let e = idx.build_and_switch(&token, &docs, 2, vec![("schema_version", SCHEMA_VERSION.to_string())]).unwrap_err().to_string();
+        let e = idx.build_and_switch(&token, &docs, 2, None, vec![("schema_version", SCHEMA_VERSION.to_string())]).unwrap_err().to_string();
         assert!(idx.unlock_rebuild(&token).unwrap());
         assert!(e.contains("verification failed") && e.contains("holds 1 cards") && e.contains("keeps serving"), "{e}");
         assert_eq!(idx.meta().unwrap(), meta, "the switch happened anyway");

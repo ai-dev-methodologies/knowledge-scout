@@ -13,6 +13,7 @@ use ks_core::fusion::model::DIM;
 use ks_core::fusion::redis::{check_prefix_with, connect, inspect, Searcher, DEFAULT_PREFIX};
 use ks_core::fusion::switch::{Mode, Switch, SystemClock};
 use ks_core::index::{cards_fingerprint, env_url_and_prefix, Fingerprints, Index};
+use ks_core::passages::PassageSearch;
 use ks_core::pool::load_pool;
 use ks_core::vocab::Vocab;
 use serde_json::json;
@@ -198,6 +199,7 @@ fn lexical(a: &EvalArgs, golden: &Golden, cards: &[Card], depth: usize) -> Resul
         r.candidates.iter().map(|c| id_of.get(c.card_key.as_str()).map_or_else(|| ks_core::card::card_id(&c.card_key), |id| (*id).to_string())).collect()
     };
     let mut runs = Vec::with_capacity(golden.queries.len());
+    let mut detail = None;
     match a.backend {
         Backend::File => {
             for g in &golden.queries {
@@ -209,16 +211,22 @@ fn lexical(a: &EvalArgs, golden: &Golden, cards: &[Card], depth: usize) -> Resul
         Backend::Redis => {
             let mut idx = Index::from_env()?;
             // fail closed, as `ks search` does: never score an index built from other cards or vocabulary than these
-            let now = Fingerprints { vocab_fp, cards_fp: cards_fingerprint(&a.data.join("cards"))? };
+            let now = Fingerprints::with_vocab(vocab_fp, &a.data)?;
             let checked = idx.check_fresh(&now, &crate::rebuild_hint(&a.data, &vocab_path))?;
+            let ps = PassageSearch::from_env(&a.data)?;
             for g in &golden.queries {
                 let t = Instant::now();
-                let r = idx.search_checked(&checked, &vocab, std::slice::from_ref(&g.query), depth)?.remove(0).into_result();
+                let r = idx.search_passages(&checked, &vocab, std::slice::from_ref(&g.query), depth, &ps)?.remove(0).into_result();
                 runs.push(RunQuery { qid: g.query.qid.clone(), ms: ms_since(t), ranked: ids(r) });
+            }
+            if checked.count("passages") > 0 {
+                detail = Some(json!({"passages": checked.count("passages"), "with_vector": checked.count("passage_vectors"), "queries_by_meaning": ps.embedded()}));
             }
         }
     }
-    Ok(build_report("lexical", golden, a.k, depth, &runs)?)
+    let mut report = build_report("lexical", golden, a.k, depth, &runs)?;
+    report.detail = detail;
+    Ok(report)
 }
 
 fn fusion(a: &EvalArgs, golden: &Golden, depth: usize) -> Result<Fusion> {

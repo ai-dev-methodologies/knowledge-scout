@@ -62,7 +62,7 @@ fn vocab_file(f: &Fixture) -> PathBuf {
 /// What `ks index rebuild --data <root>` does: fingerprint the files, read the cards that pass validation, build the index
 /// and store the fingerprints.
 fn rebuild_like_the_cli(idx: &mut Index, f: &Fixture) {
-    let fp = ks_core::index::Fingerprints::of_files(&vocab_file(f), &f.root.join("cards")).unwrap();
+    let fp = ks_core::index::Fingerprints::of_files(&vocab_file(f), &f.root).unwrap();
     let (cards, vocab) = (ks_core::pool::load_pool(&f.root.join("cards")).unwrap().cards, ks_core::vocab::Vocab::load(&vocab_file(f)).unwrap());
     idx.rebuild_with(&cards, &vocab, None, &fp).unwrap();
 }
@@ -82,7 +82,7 @@ type Client = rmcp::service::RunningService<rmcp::RoleClient, ()>;
 async fn connect(data: &Path, extra: &[&str], env: &[(&str, &str)]) -> Client {
     let transport = TokioChildProcess::new(tokio::process::Command::new(env!("CARGO_BIN_EXE_ks")).configure(|c| {
         c.arg("mcp").arg("serve").arg("--data").arg(data).args(extra);
-        for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+        for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_EMBED_URL"] {
             c.env_remove(k);
         }
         // Default to a dead port so a test that forgets its env can never reach whatever else listens on 6379.
@@ -327,7 +327,7 @@ async fn redis_backend_refuses_every_search_while_the_index_is_stale() {
 fn rebuild_with_the_binary(f: &Fixture, env: &[(&str, &str)]) {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_ks"));
     c.arg("index").arg("rebuild").arg("--data").arg(&f.root);
-    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_EMBED_URL"] {
         c.env_remove(k);
     }
     for (k, v) in env {

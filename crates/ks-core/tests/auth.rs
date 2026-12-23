@@ -91,7 +91,7 @@ fn keys_survive_an_index_rebuild() {
     let vocab = Vocab::from_json(r#"{"version":1,"terms":[{"term":"redis","facet":"entity","aliases":[]}]}"#, "t").unwrap();
     let mut c = Card::new("k-1");
     c.title = Some("T".into());
-    let fp = Fingerprints { vocab_fp: "v".into(), cards_fp: "c".into() };
+    let fp = Fingerprints { vocab_fp: "v".into(), cards_fp: "c".into(), long_fp: "l".into() };
     let mut idx = Index::connect(&url, &prefix).unwrap();
     idx.rebuild_with(&[c], &vocab, None, &fp).unwrap();
     idx.rebuild_with(&[], &vocab, None, &fp).unwrap();

@@ -133,9 +133,12 @@ impl Drop for Tmp {
 }
 
 fn ks(dir: &Path, args: &[&str], now: &str) -> Output {
+    ks_env(dir, args, now, &[])
+}
+fn ks_env(dir: &Path, args: &[&str], now: &str, env: &[(&str, &str)]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_ks"));
     c.arg("discover").args(args).arg("--dir").arg(dir).arg("--now").arg(now);
-    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_EMBED_URL"] {
         c.env_remove(k);
     }
     c.env(FAKE, "1").env(FAKE_LOG, dir.join("provider-requests.log"));
@@ -144,6 +147,7 @@ fn ks(dir: &Path, args: &[&str], now: &str) -> Output {
         Ok(ep) => c.env("KS_TEST_BRAVE_ENDPOINT", ep),
         Err(_) => c.env_remove("KS_TEST_BRAVE_ENDPOINT"),
     };
+    c.envs(env.iter().copied());
     c.output().unwrap()
 }
 /// Where a test writes the fake API's endpoint for `ks` to pass on (next to D, not in it).
@@ -531,6 +535,44 @@ fn cards_we_have_are_dropped_as_duplicates_and_feed_novelty() {
     let t2 = Tmp::new();
     let d2 = setup(&t2, &["memory"], 60);
     let v = json_out(&ks(&d2, &["poll"], NOW));
+    assert!(v["novelty"].as_str().unwrap().starts_with("unavailable"), "{v}");
+}
+
+/// Novelty compares cards, so a new long summary does not turn it off; a changed card still does.
+#[test]
+fn novelty_over_the_index_ignores_the_long_summaries() {
+    let Some(url) = ks_core::testkit::test_redis_url() else { return };
+    let prefix = format!("kstest-disc-long-{}:", std::process::id());
+    struct Purge(String, String);
+    impl Drop for Purge {
+        fn drop(&mut self) {
+            if let Ok(mut i) = ks_core::index::Index::connect(&self.0, &self.1) {
+                let _ = i.purge();
+            }
+        }
+    }
+    let _purge = Purge(url.clone(), prefix.clone());
+    let env = [("KS_REDIS_URL", url.as_str()), ("KS_KEY_PREFIX", prefix.as_str())];
+    let t = Tmp::new();
+    let d = setup(&t, &["memory"], 60);
+    let data = t.join("data");
+    fs::create_dir_all(data.join("cards/mem")).unwrap();
+    fs::create_dir_all(data.join("vocab")).unwrap();
+    fs::write(data.join("vocab/terms.json"), r#"{"version":1,"terms":[]}"#).unwrap();
+    let card = served_card("https://other.example.com/vdb", "A vector database primer, revisited");
+    let file = data.join(format!("cards/mem/{}.md", card.id));
+    fs::write(&file, card.render()).unwrap();
+    let cfg = fs::read_to_string(d.join("discovery.yaml")).unwrap();
+    fs::write(d.join("discovery.yaml"), format!("{cfg}cards:\n  data: ../data\n  novelty: redis\n")).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_ks")).args(["index", "rebuild", "--data"]).arg(&data).env_remove("KS_EMBED_URL").envs(env).output().unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+
+    fs::create_dir_all(data.join("long").join(&card.id[..2])).unwrap();
+    fs::write(data.join("long").join(&card.id[..2]).join(format!("{}.md", card.id)), "---\nschema: long-v1\n---\n\nnew\n").unwrap();
+    let v = json_out(&ks_env(&d, &["poll"], NOW, &env));
+    assert_eq!(v["novelty"], "index (redis)", "{v}");
+    fs::write(&file, card.render() + "\n").unwrap();
+    let v = json_out(&ks_env(&d, &["poll"], NOW, &env));
     assert!(v["novelty"].as_str().unwrap().starts_with("unavailable"), "{v}");
 }
 

@@ -33,7 +33,7 @@ fn ks_env(args: &[&dyn AsRef<std::ffi::OsStr>], env: &[(&str, &str)]) -> Output 
     for a in args {
         c.arg(a.as_ref());
     }
-    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX"] {
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_EMBED_URL"] {
         c.env_remove(k);
     }
     // Default to a dead port so a test that forgets its env can never reach whatever else listens on 6379.
@@ -797,4 +797,145 @@ fn index_rebuild_excludes_bad_files_reports_them_and_search_keeps_working() {
     assert_eq!(serde_json::from_str::<Value>(&out(&o)).unwrap()["excluded"].as_array().unwrap().len(), 3);
     assert!(err(&o).contains("nothing was written"), "{}", err(&o));
     assert_eq!(meta(), before);
+}
+
+/// Write the long summary of an imported card (`sha256` is the one `kit_card` gives every card).
+fn long(f: &Fixture, key: &str, body: &str) {
+    let id = ks_core::card::card_id(key);
+    let dir = f.data.join("long").join(&id[..2]);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{id}.md")), format!("---\nschema: long-v1\nid: {id}\nsource_sha256: abc\n---\n\n{body}\n")).unwrap();
+}
+
+/// An embedding server on a Unix socket: a text with "grading" (any case) is one direction, every other text another.
+/// It answers until the test process ends.
+fn embedding_server(socket: &Path) {
+    use std::io::{Read, Write};
+    let l = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let (mut req, mut b) = (vec![], [0u8; 65536]);
+            let body = loop {
+                let n = s.read(&mut b).unwrap_or(0);
+                req.extend_from_slice(&b[..n]);
+                let text = String::from_utf8_lossy(&req).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let len: usize = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
+                    if body.len() >= len || n == 0 {
+                        break body.to_string();
+                    }
+                }
+            };
+            let v: Value = serde_json::from_str(&body).unwrap();
+            let data: Vec<Value> = v["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let mut e = vec![0; 1024];
+                    e[usize::from(t.as_str().unwrap().to_lowercase().contains("grading"))] = 1;
+                    json!({"index": i, "embedding": e})
+                })
+                .collect();
+            let reply = json!({"data": data}).to_string();
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}", reply.len());
+        }
+    });
+}
+
+#[test]
+fn long_summaries_are_searched_by_words_and_through_a_local_server_by_meaning() {
+    let Some((url, prefix)) = test_redis() else { return };
+    let _purge = Purge(url.clone(), prefix.clone());
+    let f = fixture();
+    assert!(import(&f, &[]).status.success());
+    long(&f, "https://m.com/a", "The lock uses zebra mode with a lease.");
+    long(&f, "https://m.com/b", "Agents hand over their notes.");
+    long(&f, "https://m.com/c", "Every answer is scored twice.");
+    let words = [("KS_REDIS_URL", url.as_str()), ("KS_KEY_PREFIX", prefix.as_str())];
+    let rebuild = |env: &[(&str, &str)], extra: &[&str]| {
+        let mut args: Vec<&dyn AsRef<std::ffi::OsStr>> = vec![&"index", &"rebuild", &"--data", &f.data, &"--vocab", &f.vocab];
+        for e in extra {
+            args.push(e);
+        }
+        let o = ks_env(&args, env);
+        assert!(o.status.success(), "{}", err(&o));
+        let v: Value = serde_json::from_str(&out(&o)).unwrap();
+        // with too few vectors the rebuild says so, in its report and in one line on stderr
+        let off = v["with_vector"] == json!(0);
+        let notice = v["notice"].as_str().unwrap_or("").to_string();
+        assert_eq!((notice.contains("meaning search is off") && notice.contains("KS_EMBED_URL"), v["notice"].is_null()), (off, !off), "{v}");
+        assert_eq!(err(&o).lines().filter(|l| l.contains("meaning search is off")).count(), usize::from(off), "{}", err(&o));
+        (v["passages"].clone(), v["with_vector"].clone(), v["embedded"].clone())
+    };
+    let id = |k: &str| format!("https://m.com/{k}");
+
+    // no server: words only, nothing is written beside the data
+    assert_eq!(rebuild(&words, &[]), (json!(3), json!(0), json!(0)));
+    assert!(!f.data.join(".cache").exists());
+    let (o, r) = search_with(&f, json!([{"qid": "Q", "query": "zebra"}, {"qid": "R", "query": "who does the GRADING"}]), "redis", &words, &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    let r = r.unwrap();
+    assert_eq!(r[0]["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(r[0]["candidates"][0]["card_key"], json!(id("a")));
+    assert_eq!(r[0]["candidates"][0]["passage"], json!({"text": "The lock uses zebra mode with a lease.", "by": "words"}));
+    assert_eq!((r[0]["candidates"][0]["matched_terms"].clone(), r[0]["unknown_terms"].clone()), (json!([]), json!(["zebra"])));
+
+    // a server on a socket: the missing vectors are embedded once and kept
+    let sock = f.t.join("e.sock");
+    embedding_server(&sock);
+    let sock_url = format!("unix:{}", sock.display());
+    let meaning = [words[0], words[1], ("KS_EMBED_URL", sock_url.as_str())];
+    assert_eq!(rebuild(&meaning, &[]), (json!(3), json!(3), json!(3)));
+    assert_eq!(fs::metadata(f.data.join(".cache/passages-bge-m3.vec")).unwrap().len(), 64 + 3 * 2080);
+    assert_eq!(rebuild(&meaning, &[]), (json!(3), json!(3), json!(0)));
+    let (o, r) = search_with(&f, json!([{"qid": "R", "query": "who does the GRADING"}]), "redis", &meaning, &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    let first = &r.unwrap()[0]["candidates"][0];
+    assert_eq!((first["card_key"].clone(), first["passage"]["by"].clone()), (json!(id("c")), json!("both")), "the title is part of the passage");
+
+    // `ks eval` measures the same search and says what it ran on
+    let golden = f.t.join("golden.json");
+    fs::write(&golden, json!([{"qid": "R", "query": "who does the scoring of grading", "expect": [ks_core::card::card_id(&id("c"))]}]).to_string()).unwrap();
+    let o = ks_env(&[&"eval", &"--golden", &golden, &"--data", &f.data, &"--vocab", &f.vocab, &"--format", &"json"], &meaning);
+    assert!(o.status.success(), "{}", err(&o));
+    let v: Value = serde_json::from_str(&out(&o)).unwrap();
+    assert_eq!((v["macro"]["mrr"].clone(), v["detail"].clone()), (json!(1.0), json!({"passages": 3, "with_vector": 3, "queries_by_meaning": 1})));
+
+    // another vector file; without a server it is only read
+    let other = f.t.join("other.vec");
+    fs::copy(f.data.join(".cache/passages-bge-m3.vec"), &other).unwrap();
+    fs::remove_dir_all(f.data.join(".cache")).unwrap();
+    assert_eq!(rebuild(&words, &["--vectors", other.to_str().unwrap()]), (json!(3), json!(3), json!(0)));
+
+    // a vector file that is not there is a mistake, unless there is a server to fill it; so is a file of something else
+    let missing = f.t.join("typo.vec");
+    let refused = |file: &Path| {
+        let o = ks_env(&[&"index", &"rebuild", &"--data", &f.data, &"--vocab", &f.vocab, &"--vectors", &file], &words);
+        assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+        err(&o)
+    };
+    let e = refused(&missing);
+    assert!(e.contains("typo.vec") && e.contains("KS_EMBED_URL"), "{e}");
+    assert!(refused(&f.vocab).contains("not a vector file"));
+    assert_eq!(rebuild(&meaning, &["--vectors", missing.to_str().unwrap()]), (json!(3), json!(3), json!(3)));
+
+    // a server that is gone never fails a search, and an index with vectors is searched by words
+    let gone = [words[0], words[1], ("KS_EMBED_URL", "unix:/nonexistent/e.sock")];
+    let (o, r) = search_with(&f, json!([{"qid": "Q", "query": "zebra"}]), "redis", &gone, &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(r.unwrap()[0]["candidates"][0]["passage"]["by"], json!("words"));
+    // text never leaves this machine
+    let far = [words[0], words[1], ("KS_EMBED_URL", "http://10.0.0.1:80")];
+    let (o, _) = search_with(&f, json!([{"qid": "Q", "query": "zebra"}]), "redis", &far, &[]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("KS_EMBED_URL") && err(&o).contains("on this machine"), "{}", err(&o));
+
+    // a changed long summary makes the index stale
+    long(&f, "https://m.com/a", "The lock uses another mode.");
+    let (o, _) = search_with(&f, json!([{"qid": "Q", "query": "zebra"}]), "redis", &words, &[]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("the long summaries changed") && err(&o).contains("ks index rebuild"), "{}", err(&o));
 }
