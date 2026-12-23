@@ -175,6 +175,7 @@ async fn file_backend_lists_tools_and_serves_search_and_get() {
     let c = connect(&f.root, &["--backend", "file"], &[]).await;
     check_list_tools(&c).await;
     check_search_and_get(&c, &f).await;
+    assert_eq!(json_of(&call(&c, "ks_search", json!({"terms": ["ttl"], "query": "x"})).await)["meaning_search"], json!({"used": false, "reason": "file-backend"}));
     // ks_record needs Redis; with none reachable it is a tool error, not a crash of the server
     let r = call(&c, "ks_record", json!({"task": "t", "card": f.cards[0].id, "verdict": "A", "reason": "r"})).await;
     assert_eq!(r.is_error, Some(true), "{}", text(&r));

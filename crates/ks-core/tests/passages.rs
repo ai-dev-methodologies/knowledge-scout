@@ -693,6 +693,10 @@ fn a_warm_round_reads_every_part_a_search_uses_in_small_batches_and_writes_nothi
         assert_eq!(clauses.iter().filter(|c| **c == format!("@title|summary|problems|limits|elements:(*{pair}*)")).count(), 1, "{pair}: {clauses:?}");
     }
     assert!(of("FT.SEARCH").iter().all(|a| !a[1].starts_with("@title|") || a[2..6] == ["NOCONTENT", "LIMIT", "0", "0"]), "counted, not fetched");
+    // the many pair queries come last, so one that fails costs the round nothing else
+    let at = |what: &str| mine.iter().enumerate().filter(|(_, (_, c, a))| c == what || a.get(1).is_some_and(|q| q.starts_with(what))).map(|(i, _)| i).collect::<Vec<_>>();
+    let first_pair = at("@title|")[0];
+    assert!(["JSON.MGET", "*=>[KNN", "GET", "HSCAN"].iter().all(|c| *at(c).last().unwrap() < first_pair), "{mine:?}");
     // the vectors, the table and the words
     assert_eq!(of("FT.SEARCH").iter().filter(|a| a[0] == format!("{}idx:vec", env.prefix) && a[1].starts_with("*=>[KNN")).count(), 1);
     assert_eq!(of("GET"), [[format!("{docs}passages")]]);

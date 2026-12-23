@@ -194,7 +194,7 @@ struct ServeArgs {
     /// No keys: every request is a reader. Only on a loopback address
     #[arg(long, requires = "http")]
     no_auth: bool,
-    /// Read what a search uses (one embedding, the file check, the vocabulary and the index in Redis) at start and again MINUTES after each round, so that it stays in memory. For a server whose host takes idle memory back; off by default
+    /// Read what a search uses (one embedding, the file check, the vocabulary and the index in Redis) at start and again MINUTES after each round. Meant to keep it in memory on a virtual server whose host takes idle memory back; the effect after a long pause is not measured yet. Off by default
     #[arg(long, value_name = "MINUTES", requires = "http", value_parser = clap::value_parser!(u32).range(1..))]
     keep_warm: Option<u32>,
 }
@@ -495,7 +495,7 @@ fn search(a: SearchArgs) -> Result<ExitCode> {
     let result = match a.backend {
         Backend::File => {
             let mut r = collect(&load_pool(&a.data.join("cards"))?.cards, &vocab, &queries, a.limit as usize);
-            r.iter_mut().for_each(|r| r.meaning_search = Some(Meaning::off("no-passages")));
+            r.iter_mut().for_each(|r| r.meaning_search = Some(Meaning::FILE_BACKEND));
             r
         }
         Backend::Redis => {

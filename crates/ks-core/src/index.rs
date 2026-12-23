@@ -68,8 +68,8 @@ const DEFAULT_PREFIX: &str = "ks:";
 const TEXT_FIELDS: [&str; 5] = ["title", "summary", "problems", "limits", "elements"];
 const PAGE: usize = 1000;
 const BATCH: usize = 500;
-/// How many card documents one command of a warm round reads. Redis runs one command at a time, so a search waits for at most
-/// one of these: small enough to be short even when the host has to bring the memory back.
+/// How many card documents one JSON.MGET of a warm round reads. Redis runs it on its main thread, where everything else waits
+/// for it: few enough to be short even when the host has to bring the memory back.
 const WARM_BATCH: usize = 50;
 /// How many passages the first vector query asks for; more are fetched while they belong to fewer than `TOP` cards.
 const NEAREST: usize = 400;
@@ -229,10 +229,13 @@ impl Fingerprints {
     pub fn with_vocab(vocab_fp: String, data: &Path) -> Result<Fingerprints> {
         let (cards, long) = (data.join("cards"), data.join("long"));
         // both directories hold tens of thousands of files and every search stats them all, so they go side by side
+        // the thread takes the name of its caller, by which `ks mcp serve --keep-warm` tells its own panics apart
+        let name = std::thread::current().name().unwrap_or("fingerprint").to_string();
         let (cards_fp, long_fp) = std::thread::scope(|s| {
-            let long = s.spawn(|| if long.is_dir() { cards_fingerprint(&long) } else { Ok(hex::encode(Sha256::digest(b""))) });
-            (cards_fingerprint(&cards), long.join().expect("the fingerprint thread does not panic"))
-        });
+            let of_long = || if long.is_dir() { cards_fingerprint(&long) } else { Ok(hex::encode(Sha256::digest(b""))) };
+            let long = std::thread::Builder::new().name(name).spawn_scoped(s, of_long).map_err(|e| Error::msg(format!("cannot start a thread: {e}")))?;
+            Ok::<_, Error>((cards_fingerprint(&cards), long.join().expect("the fingerprint thread does not panic")))
+        })?;
         Ok(Fingerprints { vocab_fp, cards_fp: cards_fp?, long_fp: long_fp? })
     }
 }
@@ -1057,8 +1060,9 @@ impl Index {
     /// Read, and throw away, what a search reads from Redis: the card documents, the card word index, the vectors, the
     /// passage table and the words of the build that serves. A virtual server's host can take idle memory back without the
     /// guest noticing; the next read of it is then slow, and this makes that read happen before a search does. Give it a
-    /// connection of its own: it only reads, in small batches, so searches on other connections run in between. No error
-    /// holds a reply, so none holds card text.
+    /// connection of its own: it only reads, in small batches, so searches on other connections run in between. The
+    /// exception is the vector query, one command that reads every vector, as each search by meaning does. No error holds a
+    /// reply, so none holds card text.
     pub fn warm(&mut self) -> Result<Warmed> {
         let meta = self.meta()?;
         self.warm_build(&meta)
@@ -1090,16 +1094,6 @@ impl Index {
                 }
             }
         }
-        // The card word index: the clause a search sends, for every two neighbouring letters of the cards. Each word of two
-        // or more letters holds such a pair and each of its endings starts with one, so this goes over every list of cards
-        // and the whole suffix trie (FT.PROFILE on 8,000 made-up cards: all 109,082 words, 99.6% of the list entries). One
-        // pair a command, each sent after the reply to the last: several in one query, or in one pipeline, would hold up a
-        // search for the sum of them. Not reached: words of one letter, the `terms` tags, and a few blocks of long lists
-        // that the count can skip.
-        for clause in pairs.iter().filter_map(|p| text_clause(&String::from_iter(p))) {
-            self.count(b, &clause)?;
-            w.pairs += 1;
-        }
         if vectors {
             // a FLAT index has no shortcut: one query, whatever its vector, compares every stored one
             let index = self.k(VECTORS);
@@ -1124,6 +1118,17 @@ impl Index {
                     break;
                 }
             }
+        }
+        // The card word index, last because these are thousands of queries and one that fails ends the round. It is the clause a
+        // search sends, for every two neighbouring letters of the cards. Each word of two or more letters holds such a pair
+        // and each of its endings starts with one, so this goes over the lists of cards and the whole suffix trie (FT.PROFILE
+        // on 8,000 made-up cards: all 109,082 words, 99.6% of the list entries). One pair a query, each sent after the reply
+        // to the last: FT.SEARCH runs on Redis's search workers when it has any, else on its main thread, where one query over
+        // many pairs, or a pipeline of queries, would hold up every search. Not reached: words of one letter, the `terms` tags,
+        // and a few blocks of long lists that the count can skip.
+        for clause in pairs.iter().filter_map(|p| text_clause(&String::from_iter(p))) {
+            self.count(b, &clause)?;
+            w.pairs += 1;
         }
         Ok(w)
     }

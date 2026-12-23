@@ -274,5 +274,7 @@ fn sample_pool_golden_queries_redis() {
     let o = ks(&[&"index", &"rebuild", &"--data", &pool(), &"--vocab", &vocab], &env);
     assert!(o.status.success(), "ks index rebuild: {}", err(&o));
     let redis = check_golden("redis", &env);
-    assert_eq!(String::from_utf8_lossy(&redis), String::from_utf8_lossy(&check_golden("file", &env)), "Redis and file search agree on the sample pool");
+    // the two name different reasons for not searching by meaning
+    let file = String::from_utf8(check_golden("file", &env)).unwrap().replace("file-backend", "no-passages");
+    assert_eq!(String::from_utf8_lossy(&redis), file, "Redis and file search agree on the sample pool");
 }

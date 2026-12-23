@@ -3,8 +3,8 @@
 //!
 //! It shares nothing with the searches: a Redis connection of its own for each round, and an embedding client of its own
 //! that knows no circuit breaker (`fusion::switch`), so a round can neither open the breaker nor be stopped by it. The
-//! rounds run one after another on one thread, which ends with the process. Whatever fails is part of the one line a round
-//! writes to stderr; the next round tries again.
+//! rounds run one after another on one thread, which ends with the process. Whatever fails, a panic included, is part of the
+//! one line a round writes to stderr; the next round tries again.
 //!
 //! A round makes one embedding call, checks the files as every search does (`Fingerprints`), goes over the vocabulary in
 //! memory, and reads the index in Redis (`Index::warm`). Not covered: the passage table the searches keep in this process.
@@ -15,6 +15,8 @@ use ks_core::fusion::embed::Embedder;
 use ks_core::index::{env_url_and_prefix, Fingerprints, Index};
 use ks_core::passages::env_embedder;
 use ks_core::vocab::Vocab;
+use std::io::Write;
+use std::panic::{catch_unwind, set_hook, take_hook, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,6 +25,9 @@ use std::time::{Duration, Instant};
 const EMBED_LIMIT: Duration = Duration::from_secs(30);
 /// About as long as a real question.
 const QUESTION: &str = "How do I keep the first search after a long pause as fast as the ones that follow it?";
+
+/// The name of the thread, and of those it starts.
+const THREAD: &str = "keep-warm";
 
 /// What a round reads.
 struct Warm {
@@ -40,18 +45,35 @@ pub fn start(minutes: u32, data: PathBuf, vocab_file: PathBuf, vocab: Arc<Vocab>
     let warm = Warm { embed: env_embedder()?.map(|e| Arc::new(e) as Arc<dyn Embedder>), url, prefix, data, vocab_file, vocab };
     let pause = Duration::from_secs(u64::from(minutes) * 60);
     let run = move || warm.rounds(pause);
-    if let Err(e) = std::thread::Builder::new().name("keep-warm".into()).spawn(run) {
+    silence_panics();
+    if let Err(e) = std::thread::Builder::new().name(THREAD.into()).spawn(run) {
         eprintln!("ks mcp keep-warm off: no thread ({e})");
     }
     Ok(())
 }
 
+/// Print nothing for a panic on this thread: the message can quote what was being read. `Warm::line` reports it.
+fn silence_panics() {
+    let print = take_hook();
+    set_hook(Box::new(move |info| {
+        if std::thread::current().name() != Some(THREAD) {
+            print(info);
+        }
+    }));
+}
+
 impl Warm {
     fn rounds(&self, pause: Duration) {
         loop {
-            eprintln!("ks mcp keep-warm {}", self.round());
+            // not `eprintln!`, which panics when stderr is closed
+            let _ = writeln!(std::io::stderr(), "ks mcp keep-warm {}", self.line());
             std::thread::sleep(pause);
         }
+    }
+
+    /// `round`; one that panics is a failed one.
+    fn line(&self) -> String {
+        catch_unwind(AssertUnwindSafe(|| self.round())).unwrap_or_else(|_| "round=failed (it panicked)".into())
     }
 
     /// One round, and its log line: what was read, or why not, and how long it took.
@@ -130,6 +152,33 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(e.most.load(SeqCst), 1);
+    }
+
+    /// Panics on the first call.
+    #[derive(Default)]
+    struct Panics(AtomicUsize);
+    impl Embedder for Panics {
+        fn embed(&self, _: &[String], _: Duration) -> Result<Vec<Vec<f32>>, String> {
+            assert!(self.0.fetch_add(1, SeqCst) > 0, "text of a card");
+            Ok(vec![vec![1.0]])
+        }
+    }
+
+    #[test]
+    fn a_panic_is_one_line_that_quotes_nothing_and_the_next_round_runs() {
+        // the hook that was there before records what it would have printed
+        let printed = Arc::new(std::sync::Mutex::new(String::new()));
+        let (before, p) = (std::panic::take_hook(), printed.clone());
+        std::panic::set_hook(Box::new(move |i| p.lock().unwrap().push_str(&i.to_string())));
+        silence_panics();
+        let w = nothing_there(Some(Arc::new(Panics::default())));
+        let lines = std::thread::Builder::new().name(THREAD.into()).spawn(move || [w.line(), w.line()]).unwrap().join().unwrap();
+        let _ = std::thread::spawn(|| panic!("somewhere else")).join();
+        std::panic::set_hook(before);
+        assert_eq!(lines[0], "round=failed (it panicked)");
+        assert!(lines[1].starts_with("embedding=ok "), "{}", lines[1]);
+        let printed = printed.lock().unwrap();
+        assert!(!printed.contains("text of a card") && printed.contains("somewhere else"), "{printed}");
     }
 
     #[test]

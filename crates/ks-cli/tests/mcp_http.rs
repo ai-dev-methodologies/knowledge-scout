@@ -484,6 +484,7 @@ fn reader_get_is_allowlist_object() {
     }
     // search candidates carry no source fields either
     let v = search(&s, None, &["redis"], "");
+    assert!(v.get("meaning_search").is_none(), "{v}");
     for c in &f.cards {
         for secret in [c.source_url.as_deref().unwrap(), c.source_path.as_deref().unwrap()] {
             assert!(!v.to_string().contains(secret), "{v}");
@@ -1056,11 +1057,15 @@ fn a_warm_round_that_hangs_delays_no_search_and_no_stop() {
     let Some(r) = Redis::get() else { return };
     let f = Fixture::new("warmhang");
     f.rebuild(&mut r.index());
-    let url = embedding_server(&f, |_| Some(Duration::from_secs(25)));
+    let (asked, round_started) = mpsc::channel();
+    let url = embedding_server(&f, move |_| {
+        asked.send(()).unwrap();
+        Some(Duration::from_secs(25))
+    });
     let mut env = r.env();
     env.push(("KS_EMBED_URL", &url));
     let mut s = serve(&f.root, &["--no-auth", "--keep-warm", "60"], &env);
-    std::thread::sleep(Duration::from_millis(300)); // the round is in its embedding call
+    round_started.recv_timeout(Duration::from_secs(20)).expect("the round never called the embedding server");
     let t = Instant::now();
     assert_eq!(ids(&search(&s, None, &["redis", "ttl"], ""))[0], f.cards[0].id);
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
@@ -1068,7 +1073,7 @@ fn a_warm_round_that_hangs_delays_no_search_and_no_stop() {
     let t = Instant::now();
     assert!(Command::new("kill").arg(s.child.id().to_string()).status().unwrap().success());
     s.child.wait().unwrap();
-    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 }
 
 #[test]

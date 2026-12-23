@@ -69,6 +69,7 @@ pub struct Meaning {
     pub used: bool,
     /// Set when `used` is false: `no-server`, `no-passages`, `few-vectors` or `no-question` (see `PassageSearch::begin`), or
     /// the reason of `fusion::switch::Decision`: `embed-timeout`, `embed-error`, `dim-mismatch`, `breaker-open`, `breaker-probe`.
+    /// `file-backend`: the hidden backend for tests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
 }
@@ -76,7 +77,10 @@ pub struct Meaning {
 impl Meaning {
     pub(crate) const USED: Meaning = Meaning { used: true, reason: None };
 
-    pub fn off(reason: &'static str) -> Meaning {
+    /// The file backend ranks the cards alone, long summaries or not.
+    pub const FILE_BACKEND: Meaning = Meaning { used: false, reason: Some("file-backend") };
+
+    pub(crate) fn off(reason: &'static str) -> Meaning {
         Meaning { used: false, reason: Some(reason) }
     }
 }

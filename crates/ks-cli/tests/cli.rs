@@ -232,6 +232,14 @@ fn search_with(f: &Fixture, qs: Value, backend: &str, env: &[(&str, &str)], extr
     (o, v)
 }
 
+/// The last result of the file backend, with the one thing it says differently from Redis on a pool without long summaries
+/// made equal: why there was no meaning search.
+fn file_result(f: &Fixture) -> String {
+    let s = fs::read_to_string(f.t.join("res").join("cand-file.json")).unwrap();
+    assert!(s.contains("\"reason\": \"file-backend\"") && !s.contains("no-passages"), "{s}");
+    s.replace("file-backend", "no-passages")
+}
+
 #[test]
 fn search_contract_ranking_and_limit() {
     let f = fixture();
@@ -361,9 +369,9 @@ fn index_rebuild_then_redis_search_is_byte_identical_to_file_search() {
             assert!(fo.status.success(), "{}", err(&fo));
             let (ro, _) = search_with(&f, Value::Array(qs.clone()), "redis", &env, &["--limit", limit]);
             assert!(ro.status.success(), "{}", err(&ro));
-            let file = fs::read(f.t.join("res").join("cand-file.json")).unwrap();
-            let redis = fs::read(f.t.join("res").join("cand-redis.json")).unwrap();
-            assert_eq!(String::from_utf8_lossy(&redis), String::from_utf8_lossy(&file));
+            let file = file_result(&f);
+            let redis = fs::read_to_string(f.t.join("res").join("cand-redis.json")).unwrap();
+            assert_eq!(redis, file);
             assert!(file.len() > 50);
         }
     }
@@ -450,9 +458,7 @@ fn index_rebuild_uses_the_current_vocabulary_not_the_terms_stored_in_the_cards()
     assert!(fo.status.success(), "{}", err(&fo));
     let (ro, _) = search_with(&f, qs, "redis", &env, &[]);
     assert!(ro.status.success(), "{}", err(&ro));
-    let file_bytes = fs::read(f.t.join("res").join("cand-file.json")).unwrap();
-    let redis_bytes = fs::read(f.t.join("res").join("cand-redis.json")).unwrap();
-    assert_eq!(String::from_utf8_lossy(&redis_bytes), String::from_utf8_lossy(&file_bytes));
+    assert_eq!(fs::read_to_string(f.t.join("res").join("cand-redis.json")).unwrap(), file_result(&f));
     assert_eq!(file.unwrap()[0]["candidates"].as_array().unwrap().len(), 2, "cards a and c carry kafka in their keywords");
 }
 
@@ -787,7 +793,7 @@ fn index_rebuild_excludes_bad_files_reports_them_and_search_keeps_working() {
     assert!(titles.contains(&"Session store notes".to_string()) && !titles.iter().any(|t| t == "Duplicate copy" || t == "Agent notes"), "{titles:?}");
     let (fo, _) = search_with(&f, qs, "file", &env, &[]);
     assert!(fo.status.success(), "{}", err(&fo));
-    assert_eq!(fs::read(f.t.join("res").join("cand-redis.json")).unwrap(), fs::read(f.t.join("res").join("cand-file.json")).unwrap(), "the file backend serves the same pool");
+    assert_eq!(fs::read_to_string(f.t.join("res").join("cand-redis.json")).unwrap(), file_result(&f), "the file backend serves the same pool");
 
     // --strict refuses before anything reaches Redis: the index that serves now is left as it is
     let meta = || ks_core::index::Index::connect(&url, &prefix).unwrap().meta().unwrap();
