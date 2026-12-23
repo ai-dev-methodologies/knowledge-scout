@@ -301,6 +301,12 @@ fn logout_refuses_a_symlinked_profiles_dir() {
     assert!(elsewhere.join("default/keep").exists(), "deleted through a symlinked profiles directory");
 }
 
+/// Copy the `ks` executable in a process of its own. With `fs::copy`, a process that another test starts at that moment
+/// inherits the file open for writing, and running the copy then fails on Linux with "Text file busy".
+fn copy_ks(to: &Path) {
+    assert!(Command::new("/bin/cp").arg(env!("CARGO_BIN_EXE_ks")).arg(to).status().unwrap().success());
+}
+
 #[test]
 fn a_daemon_from_a_different_ks_build_is_replaced_or_needs_the_human() {
     // same crate version, different executable: a rebuilt `ks` must not keep talking to the old daemon
@@ -317,7 +323,7 @@ fn a_daemon_from_a_different_ks_build_is_replaced_or_needs_the_human() {
     }
     let _stop = StopDaemon(h.0.clone());
     let old = h.0.join("ks-old");
-    std::fs::copy(env!("CARGO_BIN_EXE_ks"), &old).unwrap();
+    copy_ks(&old);
     let new = Path::new(env!("CARGO_BIN_EXE_ks"));
     let run = |exe: &Path, args: &[&str]| {
         Command::new(exe)
@@ -381,7 +387,7 @@ fn the_guidance_for_a_daemon_of_another_build_leads_out() {
     }
     let _stop = StopDaemon(h.0.clone());
     let old = h.0.join("ks-old");
-    std::fs::copy(env!("CARGO_BIN_EXE_ks"), &old).unwrap();
+    copy_ks(&old);
     let new = Path::new(env!("CARGO_BIN_EXE_ks"));
     let run = |exe: &Path, args: &[&str]| {
         Command::new(exe)
