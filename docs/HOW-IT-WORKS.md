@@ -94,11 +94,14 @@ The search server does all the work. A person who searches connects an AI sessio
 | Redis, `ks mcp serve`, the embedding model for questions | The server | Works. The operator sets up each part by hand |
 | Embeddings of new passages | The server, in the background after the word index is live | Not yet. `ks index rebuild` finishes embedding before it switches, so a large batch is embedded on a faster machine and its vector file is copied over |
 | Starting everything with one `docker compose` command | The server | Not yet. The compose file starts Redis only |
-| Telling the user that meaning search was off | The search result | Not yet. `passage.by` shows only `words` in that case |
+| Telling the user that meaning search was off | The search result | Works. `meaning_search` has `used` and, when that is false, a `reason`. A reader key does not get it |
 
 The embedding model stays off the client on purpose. Otherwise every user would run a model of about 600 MB, and results would differ from person to person whenever one of them was down.
 
-**Known limit.** The embedding model gets 3 seconds to answer a question. When it takes longer, that question goes by words. So does every question in the next 5 seconds, and the first one after that, which only checks that the model is back. An idle model can be moved to swap and then need longer than that to wake up (3.7 s measured on my server), so keep it in memory: set `MemorySwapMax=0` in the systemd unit of the embedding server and restart it.
+**Known limit.** The embedding model gets 3 seconds to answer a question. When it takes longer, that question goes by words. So does every question in the next 5 seconds, and the first one after that, which only checks that the model is back. The result says so. On a virtual server the usual reason is memory that went cold while nobody searched, and there are two causes:
+
+- **Swap in the guest.** An idle model can be moved to swap and then need longer than 3 seconds to wake up (3.7 s measured on my server). Set `MemorySwapMax=0` in the systemd unit of the embedding server and restart it.
+- **The host, the larger cause.** The provider's host can take idle memory back. The guest sees no swap and no disk reads, yet the first touch of that memory runs at about 30 MB/s. After 5.5 idle hours the first search took 7.9 s, against 0.5 s when warm, and it lost meaning search. Turning swap off did not fix that. Start the server with `--keep-warm 10`. It then makes one embedding call and reads the index in Redis at start and again 10 minutes after each round. How short the pause must be depends on the host, and I have not measured the effect yet. Each round logs how long it took (`ms=`), so if rounds stay slow, shorten it.
 
 ## Rules for running it
 

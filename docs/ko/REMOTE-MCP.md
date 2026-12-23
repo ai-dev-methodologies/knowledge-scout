@@ -15,7 +15,7 @@
   | 역할 | `ks_search`와 `ks_get` |
   | --- | --- |
   | `reader` | `scope: public`인 카드만. `ks_get`은 정해진 필드만 돌려줍니다: `id`, `title`, `summary`, `problems`, `limits`, `evidence_type`, `entities`, `techniques`, `domains`, `topic`, `published_at`. 출처 URL, 출처 경로, 카드 키는 없습니다. `ks_search`는 카드만으로 순위를 매깁니다. 긴 요약에만 있는 내용으로는 카드를 찾지도, 순서를 바꾸지도 않습니다. |
-  | `admin`, `owner` | 출처 필드를 포함한 카드 Markdown 전체와, 있으면 그 글의 긴 요약. 긴 요약의 대목으로 찾은 `ks_search` 결과에는 그 대목(`passage`)이 붙습니다. |
+  | `admin`, `owner` | 출처 필드를 포함한 카드 Markdown 전체와, 있으면 그 글의 긴 요약. 긴 요약의 대목으로 찾은 `ks_search` 결과에는 그 대목(`passage`)이 붙습니다. `meaning_search`에는 질문을 의미로도 찾았는지, 아니라면 그 이유가 나옵니다. |
 
 - **기본은 닫혀 있습니다.** loopback이 아닌 주소에서는 유효한 키가 하나도 없으면 서버가 시작하지 않고, 그런 주소에서 `--no-auth`도 거부합니다. 키 저장소에 닿지 못하면 요청을 거부하고(HTTP 503) 도구를 실행하지 않습니다. 요청마다 Host와 Origin을 검사합니다.
 
@@ -34,6 +34,7 @@ ks mcp serve --data <data> --http 127.0.0.1:8790 --min-role reader
 - `--no-auth`는 loopback 주소에서만 쓸 수 있고, 모든 호출자에게 `reader` 역할을 줍니다.
 - Host 검사: loopback 이름(`localhost`, `127.0.0.1`, `::1`)은 항상 허용하므로 SSH 터널은 추가 설정 없이 됩니다. 다른 이름으로 열려면 `--allowed-host <이름>[,<이름>...]`으로 적습니다(반복 가능, 포트는 붙이지 않습니다). 빈 값은 무시합니다.
 - `Origin` 헤더가 있는 요청은 `--allowed-origin`에 적지 않으면 거부합니다. 명령줄 클라이언트는 이 헤더를 보내지 않습니다.
+- `--keep-warm <분>`(기본은 꺼짐, 1 이상)은 호스트가 쉬는 메모리를 거두어 가서 한동안 쉰 뒤 첫 검색이 느려지는 가상 서버에 씁니다([이유](HOW-IT-WORKS.md#어디에서-도는가-2026-12-23-결정)). 시작할 때 한 번, 그 뒤로는 한 차례가 끝나고 그만큼 지날 때마다 서버가 임베딩을 한 번 호출하고(`KS_EMBED_URL`이 있을 때) Redis 색인의 카드와 대목을 읽습니다. 별도 연결을 쓰고 읽기만 합니다. 차례마다 로그 한 줄을 남깁니다: `ks mcp keep-warm embedding=ok cards=<n> words=<n> passages=<n> vectors=<n> ms=<n>`. 실패한 부분은 그 줄에 적고(`embedding=failed (...)`, `redis=failed (...)`) 서버는 계속 돕니다.
 - 요청마다 stderr에 한 줄을 남깁니다: 키 id, 역할, 도구, 지연, 결과 코드. 키 자체는 남기지 않습니다.
 
 ## 사용자: 키로 연결한다
@@ -57,6 +58,8 @@ ssh -L 8790:127.0.0.1:8790 <ssh-host>
 ```
 
 키는 `KS_KEY` 환경 변수에 넣습니다(운영자가 준 키 파일에서 읽으세요. 명령줄에 붙여 넣으면 셸 기록에 남습니다). 쓰는 Claude Code 버전이 `headers` 안의 `${VAR}`를 풀어 주는지 확인하세요. 설정에서 `allowedMcpServers`로 MCP 서버를 제한했다면 이 서버도 허용해야 합니다. 허용하지 않으면 Claude Code가 이 서버를 막아 연결되지 않고 도구도 보이지 않습니다(`claude -p`에서는 stderr에 `Warning: MCP server blocked by enterprise policy: <이름>`이 나옵니다).
+
+Claude Code 플러그인의 `/ks:search`도 이 서버로 쓸 수 있습니다. 카드를 적용한 결과를 기록하는 기능(`ks_record`)은 쓸 수 없습니다.
 
 응답: 키가 없거나 틀리거나 폐기됐으면 401, `--min-role`보다 낮은 역할이거나 허용되지 않은 Host면 403입니다.
 

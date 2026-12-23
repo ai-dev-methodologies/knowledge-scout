@@ -40,7 +40,8 @@ Four decisions shape it:
 | --- | --- |
 | Search by words and meaning, over cards and long summaries | Start Redis, `ks` and the embedding model with one `docker compose` command |
 | Remote MCP with issued keys, reached through an SSH tunnel | Embed new passages on the server, in the background |
-| Finding and fetching new articles (`ks discover`, `ks collect`) | Say in the result when meaning search was off |
+| Finding and fetching new articles (`ks discover`, `ks collect`) | |
+| Saying in the result when meaning search was off | |
 | A search-quality check in CI (`ks eval`) | Smaller passages, and a better card ranking by default |
 
 Redis also holds the API keys and the application log, which cannot be rebuilt from the files, so back those up. The search over long summaries is on `main` and not in a release yet. The latest release is 0.4.0 ([CHANGELOG.md](CHANGELOG.md)). I run `ks` on macOS and the search server on Linux. Windows is not supported. The engine in this repository is public. My cards and source articles are not.
@@ -133,7 +134,7 @@ It fits when you save more articles than you can read and want prior cases befor
 
 - **What the summary left out cannot be found.** The raw article is not indexed.
 - **One sentence in a long article can still rank low.** Passages are about 1,200 characters, and a single line gets lost in them. Smaller passages are next.
-- **When the embedding model is slow or down, search uses words only.** It gets 3 seconds to answer. After a miss, searches skip it for 5 seconds, and the one after that only checks that it is back. The result does not say so yet.
+- **When the embedding model is slow or down, search uses words only.** It gets 3 seconds to answer. After a miss, searches skip it for 5 seconds, and the one after that only checks that it is back. The result says so, except to a `reader`. On a virtual server, start `ks` with `--keep-warm` so that the model and the index stay in memory ([why](docs/HOW-IT-WORKS.md#where-it-runs-decided-2026-12-23)).
 - **Each search takes effort.** One measured run of `/ks:search` took 58 seconds and about $0.60 of model usage. It suits a few searches a day.
 
 <!-- s:rag -->
