@@ -169,7 +169,7 @@ fn limit_truncates_after_ranking() {
 fn empty_result_when_nothing_matches() {
     let q = vec![Query { qid: "Z".into(), query: "zzz".into(), terms: Some(vec!["nothing-here".into()]) }];
     let res = collect(&cards(), &vocab(), &q, 40);
-    assert_eq!(res, vec![QueryResult { qid: "Z".into(), scope: ScopeCount { l1_cards: 7 }, candidates: vec![], unknown_terms: vec!["nothing-here".into()] }]);
+    assert_eq!(res, vec![QueryResult { qid: "Z".into(), scope: ScopeCount { l1_cards: 7 }, candidates: vec![], unknown_terms: vec!["nothing-here".into()], meaning_search: None }]);
 }
 
 #[test]

@@ -363,7 +363,7 @@ fn remote_tools_are_search_and_get_only() {
         assert!(d.to_lowercase().contains("untrusted"), "{d}");
     }
     let d = tools.iter().find(|t| t["name"] == "ks_search").unwrap()["description"].as_str().unwrap().to_lowercase();
-    assert!(d.contains("natural") && d.contains("keyword"), "{d}");
+    assert!(d.contains("natural") && d.contains("keyword") && d.contains("meaning_search"), "{d}");
 }
 
 #[test]
@@ -679,6 +679,7 @@ fn a_passage_goes_to_owners_and_admins_and_never_to_a_reader() {
         let v = search(&s, Some(k), &[], "zebra");
         assert_eq!(ids(&v).len(), 3, "{v}");
         assert_eq!(v["candidates"][0]["passage"], json!({"text": "Owner-only zebra detail.", "by": "words"}));
+        assert_eq!(v["meaning_search"], json!({"used": false, "reason": "no-server"}));
     }
     // a pool that readers may be served from holds public cards only when the server starts; this one turns private after
     f.cards[1].scope = Scope::Public;
@@ -702,6 +703,8 @@ fn a_passage_goes_to_owners_and_admins_and_never_to_a_reader() {
     let want: Vec<String> = ks_core::collect::collect_ranked(&cards, &vocab, &[q], usize::MAX).remove(0).found.into_iter().filter(|x| x.card.scope == Scope::Public).map(|x| x.card.id).collect();
     assert_eq!((ids(&v), want.len()), (want.clone(), 2));
     assert!(!v.to_string().contains("passage"), "{v}");
+    let fields: BTreeSet<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(fields, ["candidates", "notice", "scope", "unknown_terms"].into_iter().collect(), "a reader is told nothing about the passages or the embedding server");
 }
 
 #[test]

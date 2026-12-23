@@ -445,6 +445,41 @@ fn meaning_search_needs_a_vector_on_at_least_80_percent_of_the_passages() {
 }
 
 #[test]
+fn a_result_says_whether_the_question_was_searched_by_meaning_and_why_not() {
+    let Some(mut env) = Env::new() else { return };
+    long_files(&env.d, &env.cards);
+    let said = |env: &Env, query: &str, ps: &PassageSearch| {
+        let m = env.search(&q(query, &["zebra"]), 40, ps).meaning_search.expect("a passage search always says it");
+        assert_eq!(m.used, m.reason.is_none(), "{m:?}");
+        m.reason.unwrap_or("used")
+    };
+    env.rebuild(Some(&fake(&[])));
+    assert_eq!(said(&env, "zebra", &env.with(fake(&[]))), "used");
+    assert_eq!(said(&env, "zebra", &env.words()), "no-server");
+    assert_eq!(said(&env, " ", &env.with(fake(&[]))), "no-question", "terms alone: there is no question to embed");
+    // a server that fails, and the breaker that then leaves it alone for 5 s
+    let failing = env.with(Fake { fail: Some("zebra"), ..fake(&[]) });
+    assert_eq!(said(&env, "zebra", &failing), "embed-error");
+    assert_eq!(said(&env, "zebra", &failing), "breaker-open");
+    assert_eq!(said(&env, "zebra", &env.with(Fake { delay: Duration::from_millis(4000), ..fake(&[]) })), "embed-timeout");
+    // the card ranking alone (what a reader gets) says nothing about it
+    let mut i = env.index();
+    let checked = i.check_fresh(&env.fp(), HINT).unwrap();
+    let r = i.search_checked(&checked, &vocab(), &[q("zebra", &[])], 40).unwrap().remove(0);
+    assert!(r.meaning_search.is_none() && !serde_json::to_string(&r.into_result()).unwrap().contains("meaning"));
+    // too few vectors, then no long summary at all
+    for n in 0..4 {
+        env.cards.push(card(&format!("e{n}"), "More"));
+        env.d.long(&env.cards[3 + n], &format!("본문 {n}"));
+    }
+    env.rebuild(None);
+    assert_eq!(said(&env, "zebra", &env.with(fake(&[]))), "few-vectors");
+    fs::remove_dir_all(env.d.0.join("long")).unwrap();
+    env.rebuild(None);
+    assert_eq!(said(&env, "zebra", &env.with(fake(&[]))), "no-passages");
+}
+
+#[test]
 fn a_changed_long_summary_makes_the_index_stale() {
     let Some(env) = Env::new() else { return };
     long_files(&env.d, &env.cards);
@@ -475,7 +510,9 @@ fn a_pool_without_long_summaries_is_indexed_and_searched_as_before() {
     let json = |r: Vec<Ranking>| r.into_iter().map(|r| serde_json::to_string(&r.into_result()).unwrap()).collect::<Vec<_>>();
     let e = Arc::new(fake(&[]));
     let ps = PassageSearch::new(&env.d.0, Some(e.clone()));
-    let got = json(i.search_passages(&checked, &vocab(), &qs, 40, &ps).unwrap());
+    // the same cards in the same order; the only addition says why meaning search was off
+    let off = r#","meaning_search":{"used":false,"reason":"no-passages"}}"#;
+    let got: Vec<String> = json(i.search_passages(&checked, &vocab(), &qs, 40, &ps).unwrap()).iter().map(|s| s.replace(off, "}")).collect();
     assert_eq!(got, json(i.search_checked(&checked, &vocab(), &qs, 40).unwrap()));
     assert!(got.iter().all(|s| !s.contains("passage")), "{got:?}");
     assert!(e.texts.lock().unwrap().is_empty());

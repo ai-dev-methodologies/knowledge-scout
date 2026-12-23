@@ -1,6 +1,6 @@
 //! Candidate collection (port of collect_candidates.mjs).
 use crate::normalize::{js_cmp, js_len, js_trim};
-use crate::passages::PassageHit;
+use crate::passages::{Meaning, PassageHit};
 use crate::{card::Card, vocab::Vocab, Error, Result};
 use regex::Regex;
 use serde::Serialize;
@@ -41,6 +41,9 @@ pub struct QueryResult {
     pub candidates: Vec<Candidate>,
     /// Query terms the vocabulary did not resolve (normalization and aliases included); they can only match as text.
     pub unknown_terms: Vec<String>,
+    /// See `Ranking::meaning_search`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meaning_search: Option<Meaning>,
 }
 
 /// Validate `[{qid, query, terms?}]` with the same rules as the node collector.
@@ -255,6 +258,9 @@ pub struct Ranking {
     pub found: Vec<Found>,
     /// The query's terms that `vocab.resolve` could not resolve, in query order (see `QueryResult::unknown_terms`).
     pub unknown_terms: Vec<String>,
+    /// Whether the question was searched by meaning. None when the cards alone were ranked, as for a reader, who
+    /// must not learn about the passages.
+    pub meaning_search: Option<Meaning>,
 }
 
 impl Ranking {
@@ -276,6 +282,7 @@ impl Ranking {
                 })
                 .collect(),
             unknown_terms: self.unknown_terms,
+            meaning_search: self.meaning_search,
         }
     }
 }
@@ -426,7 +433,13 @@ pub fn collect_ranked(cards: &[Card], vocab: &Vocab, queries: &[Query], limit: u
         .iter()
         .map(|q| {
             let t = query_terms(q, vocab);
-            Ranking { qid: q.qid.clone(), l1_cards: entries.len(), found: rank_entries(&all, &t, entries.len(), limit, &|term| df[term], &HashMap::new()), unknown_terms: unknown_terms(&t, vocab) }
+            Ranking {
+                qid: q.qid.clone(),
+                l1_cards: entries.len(),
+                found: rank_entries(&all, &t, entries.len(), limit, &|term| df[term], &HashMap::new()),
+                unknown_terms: unknown_terms(&t, vocab),
+                meaning_search: None,
+            }
         })
         .collect()
 }

@@ -882,6 +882,7 @@ fn long_summaries_are_searched_by_words_and_through_a_local_server_by_meaning() 
     assert_eq!(r[0]["candidates"][0]["card_key"], json!(id("a")));
     assert_eq!(r[0]["candidates"][0]["passage"], json!({"text": "The lock uses zebra mode with a lease.", "by": "words"}));
     assert_eq!((r[0]["candidates"][0]["matched_terms"].clone(), r[0]["unknown_terms"].clone()), (json!([]), json!(["zebra"])));
+    assert_eq!(r[0]["meaning_search"], json!({"used": false, "reason": "no-server"}));
 
     // a server on a socket: the missing vectors are embedded once and kept
     let sock = f.t.join("e.sock");
@@ -893,7 +894,9 @@ fn long_summaries_are_searched_by_words_and_through_a_local_server_by_meaning() 
     assert_eq!(rebuild(&meaning, &[]), (json!(3), json!(3), json!(0)));
     let (o, r) = search_with(&f, json!([{"qid": "R", "query": "who does the GRADING"}]), "redis", &meaning, &[]);
     assert!(o.status.success(), "{}", err(&o));
-    let first = &r.unwrap()[0]["candidates"][0];
+    let r = r.unwrap();
+    assert_eq!(r[0]["meaning_search"], json!({"used": true}));
+    let first = &r[0]["candidates"][0];
     assert_eq!((first["card_key"].clone(), first["passage"]["by"].clone()), (json!(id("c")), json!("both")), "the title is part of the passage");
 
     // `ks eval` measures the same search and says what it ran on
@@ -926,7 +929,8 @@ fn long_summaries_are_searched_by_words_and_through_a_local_server_by_meaning() 
     let gone = [words[0], words[1], ("KS_EMBED_URL", "unix:/nonexistent/e.sock")];
     let (o, r) = search_with(&f, json!([{"qid": "Q", "query": "zebra"}]), "redis", &gone, &[]);
     assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(r.unwrap()[0]["candidates"][0]["passage"]["by"], json!("words"));
+    let r = r.unwrap();
+    assert_eq!((r[0]["candidates"][0]["passage"]["by"].clone(), r[0]["meaning_search"].clone()), (json!("words"), json!({"used": false, "reason": "embed-error"})));
     // text never leaves this machine
     let far = [words[0], words[1], ("KS_EMBED_URL", "http://10.0.0.1:80")];
     let (o, _) = search_with(&f, json!([{"qid": "Q", "query": "zebra"}]), "redis", &far, &[]);

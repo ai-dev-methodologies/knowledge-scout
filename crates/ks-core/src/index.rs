@@ -44,7 +44,7 @@ use crate::card::Card;
 use crate::collect::{card_terms, common_terms, countable, md_paths, query_terms, rank_entries, unknown_terms, Entry, Found, Query, QueryTerms, Ranking, NON_WORD};
 use crate::fusion::payload::to_f16_bytes;
 use crate::fusion::switch::Begin;
-use crate::passages::{query_tokens, rrf, PassageHit, PassageSearch, PassageSet, Table, CARD_TOP, DIM, MODEL, TOP};
+use crate::passages::{query_tokens, rrf, Meaning, PassageHit, PassageSearch, PassageSet, Table, CARD_TOP, DIM, MODEL, TOP};
 use crate::vocab::Vocab;
 use crate::{Error, Result};
 use redis::{Connection, Value};
@@ -921,12 +921,15 @@ impl Index {
     /// `search_checked` merged with the passages of the long summaries (`passages`): reciprocal rank fusion of the first
     /// `CARD_TOP` cards of the card ranking, the `TOP` cards whose passages match the words best and, while the embedding
     /// server answers, the `TOP` cards whose passages are nearest in meaning. With a limit above what the merge holds, the
-    /// rest of the card ranking follows. An index without passages gives exactly what `search_checked` gives. Never for a
+    /// rest of the card ranking follows. An index without passages gives the ranking of `search_checked`. Every ranking says
+    /// whether the question was searched by meaning (`Ranking::meaning_search`). Never for a
     /// reader: the text and the order both tell what the long summaries say.
     pub fn search_passages(&mut self, checked: &Checked, vocab: &Vocab, queries: &[Query], limit: usize, ps: &PassageSearch) -> Result<Vec<Ranking>> {
         let (passages, vectors) = (checked.count("passages"), checked.count("passage_vectors"));
         if passages == 0 {
-            return self.search_checked(checked, vocab, queries, limit);
+            let mut out = self.search_checked(checked, vocab, queries, limit)?;
+            out.iter_mut().for_each(|r| r.meaning_search = Some(Meaning::off("no-passages")));
+            return Ok(out);
         }
         let b = Build::of_meta(&checked.0).ok_or_else(missing_index)?;
         let out: Result<Vec<Ranking>> = queries
@@ -940,12 +943,17 @@ impl Index {
         out
     }
 
-    fn search_merged(&mut self, b: &Build, vocab: &Vocab, q: &Query, limit: usize, embedding: Option<Begin>, data: &Path) -> Result<Ranking> {
+    fn search_merged(&mut self, b: &Build, vocab: &Vocab, q: &Query, limit: usize, embedding: std::result::Result<Begin, &'static str>, data: &Path) -> Result<Ranking> {
         let mut r = self.search_in(b, vocab, std::slice::from_ref(q), limit.max(CARD_TOP))?.remove(0);
         let table = self.passage_table(b)?;
         let query = query_tokens(&q.query, q.terms.as_deref());
         let words = self.word_ranking(b, &table, &query)?;
-        let meaning = match embedding.map(Begin::wait).transpose()?.and_then(|d| d.q) {
+        let (vector, off) = match embedding.map(Begin::wait) {
+            Ok(d) => d.map(|d| (d.q, d.reason))?,
+            Err(why) => (None, why),
+        };
+        r.meaning_search = Some(if vector.is_some() { Meaning::USED } else { Meaning::off(off) });
+        let meaning = match vector {
             Some(v) => self.meaning_ranking(&table, &v)?,
             None => vec![],
         };
@@ -1081,7 +1089,7 @@ impl Index {
             .map(|(((q, t), ids), c)| {
                 let subset: Vec<&Entry> = ids.iter().filter_map(|id| by_id.get(id.as_str()).map(|&i| &entries[i])).collect();
                 let found: Vec<Found> = rank_entries(&subset, t, l1_cards, limit, &|term| df.get(term).copied().unwrap_or(0), c);
-                Ranking { qid: q.qid.clone(), l1_cards, found, unknown_terms: unknown_terms(t, vocab) }
+                Ranking { qid: q.qid.clone(), l1_cards, found, unknown_terms: unknown_terms(t, vocab), meaning_search: None }
             })
             .collect())
     }

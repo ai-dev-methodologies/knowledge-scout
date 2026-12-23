@@ -13,7 +13,7 @@ use ks_core::card::{card_id, card_key_of, parse_kit_line, Card, Scope};
 use ks_core::collect::{collect, md_paths, parse_queries};
 use ks_core::index::{Application, Fingerprints, Index};
 use ks_core::normalize::js_trim;
-use ks_core::passages::{env_embedder, PassageSearch, PassageSet, VectorCache, MIN_VECTOR_SHARE};
+use ks_core::passages::{env_embedder, Meaning, PassageSearch, PassageSet, VectorCache, MIN_VECTOR_SHARE};
 use ks_core::pool::{load_pool, ExcludedKind, Pool};
 use ks_core::validate::validate_card;
 use ks_core::vocab::Vocab;
@@ -489,7 +489,11 @@ fn search(a: SearchArgs) -> Result<ExitCode> {
     let doc: Value = serde_json::from_str(&raw).with_context(|| format!("{}: cannot read queries JSON", a.queries.display()))?;
     let queries = parse_queries(&doc)?;
     let result = match a.backend {
-        Backend::File => collect(&load_pool(&a.data.join("cards"))?.cards, &vocab, &queries, a.limit as usize),
+        Backend::File => {
+            let mut r = collect(&load_pool(&a.data.join("cards"))?.cards, &vocab, &queries, a.limit as usize);
+            r.iter_mut().for_each(|r| r.meaning_search = Some(Meaning::off("no-passages")));
+            r
+        }
         Backend::Redis => {
             let mut idx = Index::from_env()?;
             // fail closed: never search an index built from other vocabulary or card files than the ones in use now

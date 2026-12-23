@@ -63,6 +63,24 @@ pub struct PassageHit {
     pub by: &'static str,
 }
 
+/// Whether a question was searched by meaning and, if not, why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Meaning {
+    pub used: bool,
+    /// Set when `used` is false: `no-server`, `no-passages`, `few-vectors` or `no-question` (see `PassageSearch::begin`), or
+    /// the reason of `fusion::switch::Decision`: `embed-timeout`, `embed-error`, `dim-mismatch`, `breaker-open`, `breaker-probe`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+impl Meaning {
+    pub(crate) const USED: Meaning = Meaning { used: true, reason: None };
+
+    pub fn off(reason: &'static str) -> Meaning {
+        Meaning { used: false, reason: Some(reason) }
+    }
+}
+
 // ---- text ----
 
 /// (start, text) of every passage of a trimmed body; positions count Unicode code points.
@@ -542,9 +560,16 @@ impl PassageSearch {
         self.switch.as_ref().and_then(|s| s.state().counts.get("on").copied()).unwrap_or(0)
     }
 
-    /// Start embedding a question on its own thread; None when this search goes by words only.
-    pub(crate) fn begin(&self, question: &str, passages: usize, with_vector: usize) -> Option<Begin> {
-        self.switch.as_ref().filter(|_| enough(passages, with_vector) && !question.trim().is_empty()).map(|s| s.begin(question))
+    /// Start embedding a question on its own thread; Err(why) when this search goes by words only.
+    pub(crate) fn begin(&self, question: &str, passages: usize, with_vector: usize) -> std::result::Result<Begin, &'static str> {
+        let switch = self.switch.as_ref().ok_or("no-server")?;
+        if !enough(passages, with_vector) {
+            return Err("few-vectors");
+        }
+        if question.trim().is_empty() {
+            return Err("no-question");
+        }
+        Ok(switch.begin(question))
     }
 }
 

@@ -118,6 +118,7 @@ async fn check_list_tools(c: &Client) {
     }
     let search = tools.iter().find(|t| t.name == "ks_search").unwrap();
     assert!(search.description.as_deref().unwrap_or("").contains("unknown_terms"), "the tool description tells the model about unknown_terms");
+    assert!(search.description.as_deref().unwrap_or("").contains("meaning_search"), "and about meaning_search");
     let schema = serde_json::to_value(&search.input_schema).unwrap().to_string();
     assert!(schema.contains("terms") && schema.contains("query") && schema.contains("limit"), "{schema}");
     let web = tools.iter().find(|t| t.name == "ks_search_web").unwrap();
@@ -194,6 +195,8 @@ async fn redis_backend_serves_search_and_records_applications() {
     let c = connect(&f.root, &[], &env).await; // default backend is redis
     check_list_tools(&c).await;
     check_search_and_get(&c, &f).await;
+    let v = json_of(&call(&c, "ks_search", json!({"terms": ["ttl"], "query": "x"})).await);
+    assert_eq!(v["meaning_search"], json!({"used": false, "reason": "no-passages"}));
     let r = call(&c, "ks_record", json!({"task": "T-9", "card": f.cards[0].id, "verdict": "A", "reason": "같은 문제", "outcome": "success"})).await;
     let v = json_of(&r);
     assert!(v["id"].as_str().unwrap().contains('-'), "{v}");
