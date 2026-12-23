@@ -14,8 +14,8 @@
 
   | 역할 | `ks_search`와 `ks_get` |
   | --- | --- |
-  | `reader` | `scope: public`인 카드만. `ks_get`은 정해진 필드만 돌려줍니다: `id`, `title`, `summary`, `problems`, `limits`, `evidence_type`, `entities`, `techniques`, `domains`, `topic`, `published_at`. 출처 URL, 출처 경로, 카드 키는 없습니다. |
-  | `admin`, `owner` | 출처 필드를 포함한 카드 Markdown 전체 |
+  | `reader` | `scope: public`인 카드만. `ks_get`은 정해진 필드만 돌려줍니다: `id`, `title`, `summary`, `problems`, `limits`, `evidence_type`, `entities`, `techniques`, `domains`, `topic`, `published_at`. 출처 URL, 출처 경로, 카드 키는 없습니다. `ks_search`는 카드만으로 순위를 매깁니다. 긴 요약에만 있는 내용으로는 카드를 찾지도, 순서를 바꾸지도 않습니다. |
+  | `admin`, `owner` | 출처 필드를 포함한 카드 Markdown 전체와, 있으면 그 글의 긴 요약. 긴 요약의 대목으로 찾은 `ks_search` 결과에는 그 대목(`passage`)이 붙습니다. |
 
 - **기본은 닫혀 있습니다.** loopback이 아닌 주소에서는 유효한 키가 하나도 없으면 서버가 시작하지 않고, 그런 주소에서 `--no-auth`도 거부합니다. 키 저장소에 닿지 못하면 요청을 거부하고(HTTP 503) 도구를 실행하지 않습니다. 요청마다 Host와 Origin을 검사합니다.
 

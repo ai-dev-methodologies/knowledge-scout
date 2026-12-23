@@ -116,12 +116,26 @@ demo search is a separate process; in a long-running `ks fusion batch` the break
 - **Quality in the lab harness**, held-out P@10 out-of-fold (query / terms):
   - without the embedding: 0.744 / 0.794;
   - with the embedding (cached query vectors): 0.802 / 0.808.
-  - These equal the JS module. The search lab's own notes have the context; the lab's
+  - These equal the JS module. The next section has the context; the lab's
     0.796 for query mode embeds every query live.
 - **Engine time without the embedding**: p50 15 ms, p95 19 ms per query. Most of it is `FT.SEARCH`.
 - **With a live CPU embedding** (bge-m3 FP16, llama-server -t 4, through the lab harness): p50 about 190 ms per query, and
   held-out P@10 0.796 / 0.808. Both equal the JS module run live.
 - **Fallback**: with no embedding server, `auto` returns the `off` ranking for 112 of 112 forms in each mode.
+
+## Lab measurements (moved from the README, 2026-12-23)
+All numbers in this section come from my private search lab, not from the public sample. Precision@10 is the share of the top 10 cards that the judge graded relevant: grade 1 ("partly useful") or 2 ("answers it") on a 0-2 scale. An unjudged card counts as not relevant, so the numbers are a lower bound. They are out-of-fold on the dev half, against a launch gate of 0.80 in both modes:
+
+| Ranker | Query only | Query + terms |
+| --- | --- | --- |
+| `ks search` (the card search, before it searched long summaries) | 0.298 | 0.568 |
+| BM25 over character n-grams | 0.508 | 0.684 |
+| bge-m3 embedding alone | 0.636 | 0.686 |
+| `ks fusion`, CPU only (`--switch off`) | 0.744 | 0.794 |
+| `ks fusion` + CPU embedding (`--switch on`) | 0.796 | 0.808 |
+
+**Method.** A frozen snapshot of 5,607 cards. 100 real-use queries (80 Korean, 20 English), plus golden and new query sets. A Claude Sonnet judge graded 40,907 (query, card) pairs. Its agreement with a Claude Opus judge is weighted kappa 0.903, measured on a 61-packet sample that Opus cross-judged. The queries are split into dev and test halves, and the test half is sealed. Out-of-fold means each query is scored by models fitted without it. The shipped weights were fitted on the dev queries, so these are not results on unseen data. **Where it stands.** With the embedding, query + terms clears the gate (0.808) and query only falls just short (0.796). On CPU only, both modes are below it. The sealed test half has not been run, so these are dev numbers, not a final result.
+**Caveats.** The judge is an LLM. The lab set, the judgments, and the trained weights are private, so this repository alone cannot reproduce the table. The numbers come from one corpus and one query mix. The embedding row is the live-embedding run. With cached query vectors, query only scores 0.802. In the lab harness, a query takes about 15 ms p50 on CPU only and about 190 ms p50 with a live CPU embedding. The Rust `ks fusion` returns the same top 40 ids and scores as the lab's JS reference on all 112 dev query forms, in both modes and on both paths.
 
 ## Limits
 

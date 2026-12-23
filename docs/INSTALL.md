@@ -2,7 +2,7 @@
 
 [README](../README.md) | English | [한국어](ko/INSTALL.md)
 
-Supported platforms: developed and used in practice on macOS. On Linux the full test suite passes in CI (ubuntu), but real-world use has not been verified. Windows is not supported.
+Supported platforms: developed and used in practice on macOS. On Linux the full test suite passes in CI (ubuntu), and the search server (`ks mcp serve`) runs in practice; browser collection there has not been verified. Windows is not supported.
 
 ## 1. Redis
 
@@ -18,7 +18,7 @@ The plugin does not bundle the `ks` executable, so install it first.
 
 ```bash
 cargo install --locked --git https://github.com/ai-dev-methodologies/knowledge-scout --tag v0.4.0 ks-cli
-# or, from a cloned repository
+# or, from a cloned repository (main also searches long summaries, which 0.4.0 does not)
 cargo install --locked --path crates/ks-cli
 ```
 

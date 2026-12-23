@@ -10,14 +10,14 @@ This page follows one article until it answers a question: a model writes a card
 flowchart TB
     subgraph MAKE["Make: once per article"]
         A["Source article"] --> B["A model reads it once and writes<br/>long summary · card"]
-        B --> C["Automatic checks<br/>format · numbers · length · privacy"]
+        B --> C["Checks<br/>card format by ks, the rest by your tool"]
     end
     subgraph FILES["Source of truth: files in git"]
         D["cards/<br/>to choose from"]
         E["long/<br/>to answer from"]
         V["vocab/<br/>terms"]
     end
-    subgraph REDIS["Copies: Redis, rebuilt at any time"]
+    subgraph REDIS["Search index: Redis, rebuilt at any time"]
         F[("Card word index")]
         G[("Long summary passages<br/>word index")]
         H[("Long summary passages<br/>meaning index, embeddings")]
@@ -44,7 +44,7 @@ Every line works today. The meaning index needs a local embedding server; withou
 | Step | What happens | Model cost | Provided by | Status |
 |---|---|---|---|---|
 | 1. Write | A model reads the article and writes the long summary and the card | Once per article | Your own processing tool. `ks` sets only the file format and the checks | Works |
-| 2. Check and store | The format is checked and the files are stored | None | `ks card validate`, `ks card import` | Works |
+| 2. Check and store | The card format is checked and the cards are stored. `ks` does not check long summaries: numbers, length and privacy are up to your processing tool | None | `ks card validate`, `ks card import` | Works |
 | 3. Index cards | Card terms and words go into Redis | None | `ks index rebuild` | Works |
 | 4. Open a card with its long summary | `ks_get` appends the long summary to the card | None | `ks mcp serve` | Works |
 | 5. Passage word index | Long summaries are split and found by words | None | `ks index rebuild`, `ks search`, `ks_search`; on when there is a `long/` directory | Works |
@@ -84,9 +84,25 @@ The full answer was on the card for 4 to 5 of the 57 questions and in the long s
 
 **Limits.** 57 questions is a small set, a model wrote them, and the pool was smaller than the full one. A long summary is not the article: whatever the summary left out or got wrong cannot be found by searching it. Open the source URL on the card before an important decision.
 
+## Where it runs (decided 2026-12-23)
+
+The search server does all the work. A person who searches connects an AI session to its MCP address with a key (for now through an SSH tunnel), and runs no embedding model and keeps no index or cards.
+
+| Part | Where | Today |
+|---|---|---|
+| Files (`cards/`, `long/`, `vocab/`) | git, copied to the server | Works |
+| Redis, `ks mcp serve`, the embedding model for questions | The server | Works. The operator sets up each part by hand |
+| Embeddings of new passages | The server, in the background after the word index is live | Not yet. `ks index rebuild` finishes embedding before it switches, so a large batch is embedded on a faster machine and its vector file is copied over |
+| Starting everything with one `docker compose` command | The server | Not yet. The compose file starts Redis only |
+| Telling the user that meaning search was off | The search result | Not yet. `passage.by` shows only `words` in that case |
+
+The embedding model stays off the client on purpose. Otherwise every user would run a model of about 600 MB, and results would differ from person to person whenever one of them was down.
+
+**Known limit.** After a quiet spell the embedding model can take longer than 700 ms to answer the first question. That question goes by words. So does every question in the next 5 seconds, and the first one after that, which only checks that the model is back.
+
 ## Rules for running it
 
-- **Edit files only.** Redis is rebuilt from them. When the files and the index differ, `ks` refuses to search and prints the rebuild command.
+- **Edit files only.** The index is rebuilt from them. Redis also holds the API keys and the application log, which cannot be rebuilt, so back those up. When the files and the index differ, `ks` refuses to search and prints the rebuild command.
 - **Recompute only what changed.** An embedding is reused while the passage text and the model name stay the same. The vectors are kept in `<data>/.cache/passages-bge-m3.vec`; leave that directory out of version control.
 - **It works without embeddings.** When the model server is down, word search goes on.
 - **Access.** Long summaries go to owners and admins only. A reader key gets a fixed list of card fields.

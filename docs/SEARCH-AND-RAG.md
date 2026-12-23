@@ -36,7 +36,7 @@ So the real question is not "RAG or not" but "what finds the candidates". The re
 - **Conditions of that number.** 50 queries, 59 expected cards, a private evaluation set, one judge, one run, so the margin is large (roughly 9 percentage points). The search terms were chosen with the vocabulary list in view. The real `/ks:search` skill does not show the list, so real use is likely lower; it has not been measured. In one logged real use, 9 of 12 query terms were not in the vocabulary.
 - **Not in a card or a long summary, not found.** Details both leave out cannot be found by any search here. Articles that were never turned into cards cannot be found at all.
 - **The vocabulary needs care.** New cards bring new terms, and a changed vocabulary means rebuilding the index and restarting the MCP server.
-- **Ranking is lexical.** Cards are scored BM25-style (rare terms and words weigh more, title words more again; see [ARCHITECTURE.md](../ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)). Words still have to match: a Korean question does not reach an English title by meaning.
+- **The card ranking is lexical.** Cards are scored BM25-style (rare terms and words weigh more, title words more again; see [ARCHITECTURE.md](../ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)). Words still have to match: a Korean question does not reach an English title by meaning. Only the passages of long summaries are found by meaning, when an embedding server is set.
 - **A search takes effort.** One measured run took 58 seconds and about $0.60 of model usage. It suits a few searches a day by a person.
 
 ## Signs that it is time to move to RAG or a vector database
@@ -61,7 +61,7 @@ In one line: "different words" confirmed by measurement points to embeddings, "n
 Redis already has the pieces. Its documentation recommends a FLAT vector index under 1 million vectors and lists `FT.HYBRID` (keyword plus vector in one query, since Redis 8.4.0). The order we would follow, only if the measurements above call for it:
 
 1. Widen the candidate gate without embeddings: let the model see the vocabulary and also score the query sentence.
-2. Embed card short text and merge the vector result with the keyword result. This adds an embedding model or API call to the server, which today needs none.
+2. Embed card short text and merge the vector result with the keyword result. The server then needs an embedding model, as meaning search over passages already does.
 3. Search raw text chunks only if the "not on a card" or "language" signs appear.
 
 ### Target structure (decided 2026-12-22)

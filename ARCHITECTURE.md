@@ -80,6 +80,7 @@ For the conditions and procedure for each event, see this section and the "Googl
 ## 5. Modes
 
 - **local**: uses your own card directory and a localhost Redis (required). There is no PR process.
+- **server** (decided 2026-12-23): one server holds copies of the files, Redis, `ks mcp serve --http` and the embedding model. People who search need its address and a key, and today an SSH tunnel; no embedding, index or card is managed on the client. What is still manual or planned is in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#where-it-runs-decided-2026-12-23).
 - **shared (planned)**: receives cards in the team's private GitHub repo through PRs. They are merged after CI checks and reflected in the team index. At search time, results are labeled as personal or team.
 
 ## 6. Distribution

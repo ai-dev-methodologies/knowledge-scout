@@ -2,7 +2,7 @@
 
 [README](../../README.ko.md) | [English](../INSTALL.md) | 한국어
 
-지원 플랫폼: macOS에서 개발하고 실제로 써 봤습니다. Linux는 CI(ubuntu)에서 전체 테스트가 통과하지만 실제 사용은 확인하지 않았습니다. Windows는 지원하지 않습니다.
+지원 플랫폼: macOS에서 개발하고 실제로 써 봤습니다. Linux는 CI(ubuntu)에서 전체 테스트가 통과하고 검색 서버(`ks mcp serve`)를 실제로 돌리고 있습니다. 브라우저 수집은 Linux에서 확인하지 않았습니다. Windows는 지원하지 않습니다.
 
 ## 1. Redis
 
@@ -18,7 +18,7 @@ plugin은 `ks` 실행 파일을 포함하지 않으므로 먼저 설치해야 �
 
 ```bash
 cargo install --locked --git https://github.com/ai-dev-methodologies/knowledge-scout --tag v0.4.0 ks-cli
-# 또는 클론한 저장소에서
+# 또는 클론한 저장소에서(main은 긴 요약도 검색합니다. 0.4.0에는 없습니다)
 cargo install --locked --path crates/ks-cli
 ```
 
