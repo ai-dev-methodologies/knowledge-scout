@@ -234,15 +234,17 @@ pub fn serve_http(data: PathBuf, vocab: Option<PathBuf>, backend: Backend, o: Ht
         Some(Arc::new(store))
     };
     let hosts = allowed_hosts(&o.allowed_hosts);
-    let ks = mcp::build(data, vocab, backend, true)?;
+    let vocab_file = mcp::vocab_path(&data, vocab)?;
+    let ks = mcp::build(data.clone(), Some(vocab_file.clone()), backend, true)?;
+    let warm = o.keep_warm.map(|minutes| (minutes, ks.vocab()));
     let gate = Arc::new(Gate { mcp: mcp_service(ks, hosts.clone(), o.allowed_origins.clone()), auth, min_role: o.min_role });
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("cannot listen on {addr}"))?;
         eprintln!("ks mcp allowed hosts: {}", hosts.join(", "));
         eprintln!("ks mcp listening on {}", listener.local_addr()?);
-        if let Some(minutes) = o.keep_warm {
-            keep_warm::start(minutes)?;
+        if let Some((minutes, vocab)) = warm {
+            keep_warm::start(minutes, data, vocab_file, vocab)?;
         }
         loop {
             let stream = match listener.accept().await {

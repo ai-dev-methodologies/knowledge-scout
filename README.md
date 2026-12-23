@@ -38,11 +38,10 @@ Four decisions shape it:
 ## Status
 | Works today | Next |
 | --- | --- |
-| Search by words and meaning, over cards and long summaries | Start Redis, `ks` and the embedding model with one `docker compose` command |
+| Search by words and meaning, over cards and long summaries. The result says when meaning search was off | Start Redis, `ks` and the embedding model with one `docker compose` command |
 | Remote MCP with issued keys, reached through an SSH tunnel | Embed new passages on the server, in the background |
-| Finding and fetching new articles (`ks discover`, `ks collect`) | |
-| Saying in the result when meaning search was off | |
-| A search-quality check in CI (`ks eval`) | Smaller passages, and a better card ranking by default |
+| Finding and fetching new articles (`ks discover`, `ks collect`) | Smaller passages |
+| A search-quality check in CI (`ks eval`) | A better card ranking by default |
 
 Redis also holds the API keys and the application log, which cannot be rebuilt from the files, so back those up. The search over long summaries is on `main` and not in a release yet. The latest release is 0.4.0 ([CHANGELOG.md](CHANGELOG.md)). I run `ks` on macOS and the search server on Linux. Windows is not supported. The engine in this repository is public. My cards and source articles are not.
 

@@ -1024,7 +1024,8 @@ fn keep_warm_reads_at_start_and_gives_the_embedding_server_longer_than_a_search_
     env.push(("KS_EMBED_URL", &url));
     let s = serve(&f.root, &["--keep-warm", "60"], &env);
     let line = warm_line(&s, Duration::from_secs(20));
-    assert!(line.starts_with("ks mcp keep-warm embedding=ok cards=3 words=") && line.contains(" passages=3 vectors=3 ms="), "{line}");
+    // three cards and three long summaries are checked, and the vocabulary has five terms
+    assert!(line.starts_with("ks mcp keep-warm embedding=ok files=6 terms=5 cards=3 pairs=") && line.contains(" passages=3 vectors=3 ms="), "{line}");
     assert!(line.rsplit('=').next().unwrap().parse::<u64>().unwrap() >= 3500, "{line}");
     assert_eq!(search(&s, Some(&owner), &[], "zebra")["meaning_search"], json!({"used": false, "reason": "embed-timeout"}));
     // no card text, no key, no address
@@ -1046,7 +1047,7 @@ fn a_failed_warm_round_does_not_open_the_breaker_of_the_searches() {
     env.push(("KS_EMBED_URL", &url));
     let s = serve(&f.root, &["--keep-warm", "60"], &env);
     let line = warm_line(&s, Duration::from_secs(20));
-    assert!(line.contains("embedding=failed (embedding server answered 500) cards=3 "), "the index is read anyway: {line}");
+    assert!(line.contains("embedding=failed (embedding server answered 500) files=6 terms=5 cards=3 "), "the index is read anyway: {line}");
     assert_eq!(search(&s, Some(&owner), &[], "zebra")["meaning_search"], json!({"used": true}), "the breaker stayed closed");
 }
 
@@ -1075,7 +1076,7 @@ fn a_warm_round_without_redis_or_an_index_is_one_line_and_the_server_goes_on() {
     let f = Fixture::new("warmfail");
     let s = serve(&f.root, &["--no-auth", "--backend", "file", "--keep-warm", "1"], &[]);
     let line = warm_line(&s, Duration::from_secs(20));
-    assert!(line.starts_with("ks mcp keep-warm embedding=off redis=failed (") && line.len() < 300, "{line}");
+    assert!(line.starts_with("ks mcp keep-warm embedding=off files=3 terms=5 redis=failed (") && line.len() < 300, "{line}");
     assert_eq!(ids(&search(&s, None, &["redis", "ttl"], ""))[0], f.cards[0].id);
     let Some(r) = Redis::get() else { return };
     let s = serve(&f.root, &["--no-auth", "--keep-warm", "1"], &r.env());

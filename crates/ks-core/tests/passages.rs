@@ -662,6 +662,8 @@ fn a_warm_round_reads_every_part_a_search_uses_in_small_batches_and_writes_nothi
     env.cards.extend((0..117).map(|i| card(&format!("k{i}"), &format!("Card {i}"))));
     long_files(&env.d, &env.cards);
     env.cards[119].skip_reason = Some("paywalled".into());
+    env.cards[5].summary = vec!["Quartz JUMPS".into()];
+    env.cards[6].limits = "\n검색".into();
     env.rebuild(Some(&fake(&[])));
     let meta = env.index().meta().unwrap();
     let docs = meta["doc_prefix"].clone();
@@ -670,7 +672,8 @@ fn a_warm_round_reads_every_part_a_search_uses_in_small_batches_and_writes_nothi
     let mut idx = env.index();
     let mut got = None;
     let log = monitored(&env, || got = Some(idx.warm().unwrap()));
-    assert_eq!(got.unwrap(), Warmed { cards: 119, words, passages: 4, vectors: 4 });
+    let got = got.unwrap();
+    assert_eq!(got, Warmed { cards: 119, pairs: got.pairs, words, passages: 4, vectors: 4 });
     let me = &log.iter().find(|(_, c, a)| c == "JSON.MGET" && a[0].starts_with(&docs)).expect("the card documents are read").0;
     let mine: Vec<_> = log.iter().filter(|(who, _, _)| who == me).collect();
     let of = |cmd: &str| mine.iter().filter(|(_, c, _)| c == cmd).map(|(_, _, a)| a.clone()).collect::<Vec<_>>();
@@ -683,6 +686,13 @@ fn a_warm_round_reads_every_part_a_search_uses_in_small_batches_and_writes_nothi
     let mut want: Vec<String> = env.cards[..119].iter().map(|c| format!("{docs}{}", c.id)).collect();
     want.sort();
     assert_eq!(read, want);
+    // the word index: the clause a search sends, for every two neighbouring letters of a word of the cards, one a command
+    let clauses: Vec<String> = of("FT.SEARCH").iter().filter(|a| a[0] == meta["index"] && a[1].starts_with("@title|")).map(|a| a[1].clone()).collect();
+    assert_eq!(clauses.len(), got.pairs);
+    for pair in ["re", "ed", "di", "is", "ca", "rd", "11", "qu", "tz", "ju", "ps", "\\xea\\xb2\\x80\\xec\\x83\\x89"] {
+        assert_eq!(clauses.iter().filter(|c| **c == format!("@title|summary|problems|limits|elements:(*{pair}*)")).count(), 1, "{pair}: {clauses:?}");
+    }
+    assert!(of("FT.SEARCH").iter().all(|a| !a[1].starts_with("@title|") || a[2..6] == ["NOCONTENT", "LIMIT", "0", "0"]), "counted, not fetched");
     // the vectors, the table and the words
     assert_eq!(of("FT.SEARCH").iter().filter(|a| a[0] == format!("{}idx:vec", env.prefix) && a[1].starts_with("*=>[KNN")).count(), 1);
     assert_eq!(of("GET"), [[format!("{docs}passages")]]);
@@ -696,5 +706,6 @@ fn a_warm_round_needs_an_index_but_no_passages() {
     let Some(env) = Env::new() else { return };
     assert!(env.index().warm().unwrap_err().to_string().contains("does not exist"));
     env.index().rebuild_with(&env.cards, &vocab(), None, &env.fp()).unwrap();
-    assert_eq!(env.index().warm().unwrap(), Warmed { cards: 3, words: 0, passages: 0, vectors: 0 });
+    let w = env.index().warm().unwrap();
+    assert_eq!(w, Warmed { cards: 3, pairs: w.pairs, words: 0, passages: 0, vectors: 0 });
 }

@@ -185,6 +185,8 @@ impl Checked {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Warmed {
     pub cards: usize,
+    /// Pairs of letters asked of the card word index.
+    pub pairs: usize,
     pub words: usize,
     pub passages: usize,
     pub vectors: usize,
@@ -1052,11 +1054,11 @@ impl Index {
         }
     }
 
-    /// Read, and throw away, what a search reads from Redis: the card documents, the vectors, the passage table and the
-    /// words of the build that serves. A virtual server's host can take idle memory back without the guest noticing; the
-    /// next read of it is then slow, and this makes that read happen before a search does. Give it a connection of its own:
-    /// it only reads, in small batches, so searches on other connections run in between (the one long command is the
-    /// vector query, which every search by meaning makes too). No error holds a reply, so none holds card text.
+    /// Read, and throw away, what a search reads from Redis: the card documents, the card word index, the vectors, the
+    /// passage table and the words of the build that serves. A virtual server's host can take idle memory back without the
+    /// guest noticing; the next read of it is then slow, and this makes that read happen before a search does. Give it a
+    /// connection of its own: it only reads, in small batches, so searches on other connections run in between. No error
+    /// holds a reply, so none holds card text.
     pub fn warm(&mut self) -> Result<Warmed> {
         let meta = self.meta()?;
         self.warm_build(&meta)
@@ -1076,10 +1078,27 @@ impl Index {
     fn read_all(&mut self, b: &Build, passages: bool, vectors: bool) -> Result<Warmed> {
         // replies are taken as plain values: a failed conversion would put the reply into the error
         let unexpected = || Error::msg("redis: unexpected reply");
-        let mut w = Warmed { cards: 0, words: 0, passages: 0, vectors: 0 };
+        let mut w = Warmed { cards: 0, pairs: 0, words: 0, passages: 0, vectors: 0 };
+        let mut pairs: BTreeSet<[char; 2]> = BTreeSet::new();
         for ids in self.candidate_ids(b, "@eligible:{1}")?.chunks(WARM_BATCH) {
             let Value::Array(docs) = self.q(&card_docs(b, ids))? else { return Err(unexpected()) };
-            w.cards += docs.iter().filter(|d| **d != Value::Nil).count();
+            for doc in docs {
+                let Value::BulkString(json) = doc else { continue }; // nil: gone with a rebuild
+                w.cards += 1;
+                for word in NON_WORD.split(&String::from_utf8_lossy(&json).to_lowercase()) {
+                    pairs.extend(word.chars().zip(word.chars().skip(1)).map(|(a, b)| [a, b]));
+                }
+            }
+        }
+        // The card word index: the clause a search sends, for every two neighbouring letters of the cards. Each word of two
+        // or more letters holds such a pair and each of its endings starts with one, so this goes over every list of cards
+        // and the whole suffix trie (FT.PROFILE on 8,000 made-up cards: all 109,082 words, 99.6% of the list entries). One
+        // pair a command, each sent after the reply to the last: several in one query, or in one pipeline, would hold up a
+        // search for the sum of them. Not reached: words of one letter, the `terms` tags, and a few blocks of long lists
+        // that the count can skip.
+        for clause in pairs.iter().filter_map(|p| text_clause(&String::from_iter(p))) {
+            self.count(b, &clause)?;
+            w.pairs += 1;
         }
         if vectors {
             // a FLAT index has no shortcut: one query, whatever its vector, compares every stored one

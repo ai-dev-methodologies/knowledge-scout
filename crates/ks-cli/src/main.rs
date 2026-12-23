@@ -194,7 +194,7 @@ struct ServeArgs {
     /// No keys: every request is a reader. Only on a loopback address
     #[arg(long, requires = "http")]
     no_auth: bool,
-    /// Read what a search uses (one embedding, and the index in Redis) at start and again MINUTES after each round, so that it stays in memory. For a server whose host takes idle memory back; off by default
+    /// Read what a search uses (one embedding, the file check, the vocabulary and the index in Redis) at start and again MINUTES after each round, so that it stays in memory. For a server whose host takes idle memory back; off by default
     #[arg(long, value_name = "MINUTES", requires = "http", value_parser = clap::value_parser!(u32).range(1..))]
     keep_warm: Option<u32>,
 }

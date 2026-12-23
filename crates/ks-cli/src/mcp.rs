@@ -107,6 +107,11 @@ impl Ks {
         ext.get::<http::request::Parts>().and_then(|p| p.extensions.get::<Role>()).copied().ok_or_else(|| "access denied: the request carries no role".to_string())
     }
 
+    /// The vocabulary the searches use.
+    pub(crate) fn vocab(&self) -> Arc<Vocab> {
+        self.vocab.clone()
+    }
+
     /// An internal error as the caller sees it: unchanged over stdio; over HTTP a fixed message (internal errors name
     /// server paths), with the cause on stderr.
     fn internal(&self, e: String) -> CallToolResult {
