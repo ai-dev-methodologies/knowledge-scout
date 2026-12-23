@@ -133,7 +133,7 @@ It fits when you save more articles than you can read and want prior cases befor
 
 - **What the summary left out cannot be found.** The raw article is not indexed.
 - **One sentence in a long article can still rank low.** Passages are about 1,200 characters, and a single line gets lost in them. Smaller passages are next.
-- **When the embedding model is slow or down, search uses words only.** It gets 3 seconds to answer. After a miss, searches skip it for 5 seconds, and the one after that only checks that it is back. The result says so, except to a `reader`. On a virtual server, `ks mcp serve --keep-warm` is meant to keep the model and the index in memory; its effect after a long pause is not measured yet ([why](docs/HOW-IT-WORKS.md#where-it-runs-decided-2026-12-23)).
+- **When the embedding model is slow or down, search uses words only.** It gets 3 seconds to answer. After a miss, searches skip it for 5 seconds, and the one after that only checks that it is back. The result says so, except to a `reader`. On a virtual server, `ks mcp serve --keep-warm` keeps the model and the index in memory: on my server the first search after more than 4 idle hours took 0.9 s, against 7.9 s after 5.5 hours without it ([why](docs/HOW-IT-WORKS.md#where-it-runs-decided-2026-12-23)).
 - **Each search takes effort.** One measured run of `/ks:search` took 58 seconds and about $0.60 of model usage. It suits a few searches a day.
 
 <!-- s:rag -->
