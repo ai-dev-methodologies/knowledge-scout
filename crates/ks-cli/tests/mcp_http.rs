@@ -943,10 +943,154 @@ fn concurrent_search_and_list_complete() {
 #[test]
 fn http_flags_need_http() {
     let f = Fixture::new("flags");
-    for args in [&["--no-auth"][..], &["--allowed-host", "a.example"], &["--min-role", "admin"]] {
+    for args in [&["--no-auth"][..], &["--allowed-host", "a.example"], &["--min-role", "admin"], &["--keep-warm", "5"]] {
         let o = ks(&[&["mcp", "serve", "--data", f.root.to_str().unwrap(), "--backend", "file"][..], args].concat(), &[]);
-        assert!(!o.status.success(), "{args:?}");
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("--http <ADDR:PORT>"), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
     }
     let e = refused(&f.root, &["--no-auth", "--min-role", "admin", "--backend", "file"], &[]);
     assert!(e.contains("--no-auth"), "{e}");
+}
+
+// ---------------------------------------------------------------- --keep-warm
+
+/// An embedding server on a Unix socket. Request n (from 0) is answered after `delay(n)`, or with a 500 when that is None.
+/// Returns its KS_EMBED_URL.
+fn embedding_server(f: &Fixture, delay: impl Fn(usize) -> Option<Duration> + Send + 'static) -> String {
+    let path = f.root.join("e.sock");
+    let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || {
+        for (n, s) in l.incoming().enumerate() {
+            let (mut s, mut b) = (s.unwrap(), [0u8; 65536]);
+            let _ = s.read(&mut b);
+            let reply = match delay(n) {
+                Some(d) => {
+                    std::thread::sleep(d);
+                    let mut v = vec![0; 1024];
+                    v[0] = 1;
+                    let body = json!({"data": [{"index": 0, "embedding": v}]}).to_string();
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                }
+                None => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".into(),
+            };
+            let _ = s.write_all(reply.as_bytes());
+        }
+    });
+    format!("unix:{}", path.display())
+}
+
+/// The fixture's cards with one long summary each, indexed with a vector for every passage.
+fn index_with_vectors(f: &mut Fixture, r: &Redis) {
+    for c in &mut f.cards {
+        c.sha256 = Some("1".repeat(64));
+    }
+    for c in &f.cards {
+        f.add(c);
+        f.add_long(&c.id, &"1".repeat(64), "Owner-only zebra detail.");
+    }
+    let mut file = b"KSVEC1\n\0bge-m3".to_vec();
+    file.resize(64, 0);
+    for c in &f.cards {
+        file.extend(ks_core::passages::passage_hash(&ks_core::passages::passage_text(c, "Owner-only zebra detail.")));
+        file.extend(0x3c00u16.to_le_bytes()); // 1.0
+        file.extend([0u8; 1023 * 2]);
+    }
+    fs::create_dir_all(f.root.join(".cache")).unwrap();
+    fs::write(f.root.join(".cache/passages-bge-m3.vec"), file).unwrap();
+    let o = ks(&["index", "rebuild", "--data", f.root.to_str().unwrap()], &r.env());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&o.stdout).unwrap()["with_vector"], json!(3));
+}
+
+/// The first line a keep-warm round wrote to stderr.
+fn warm_line(s: &Server, within: Duration) -> String {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(l) = s.stderr().lines().find(|l| l.starts_with("ks mcp keep-warm")) {
+            return l.to_string();
+        }
+        assert!(Instant::now() < deadline, "no round ended: {}", s.stderr());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn keep_warm_reads_at_start_and_gives_the_embedding_server_longer_than_a_search_does() {
+    let Some(r) = Redis::get() else { return };
+    let mut f = Fixture::new("warm");
+    index_with_vectors(&mut f, &r);
+    let url = embedding_server(&f, |_| Some(Duration::from_millis(3500))); // a search waits 3 s
+    let (_, owner) = r.issue("owner", &f.root);
+    let mut env = r.env();
+    env.push(("KS_EMBED_URL", &url));
+    let s = serve(&f.root, &["--keep-warm", "60"], &env);
+    let line = warm_line(&s, Duration::from_secs(20));
+    assert!(line.starts_with("ks mcp keep-warm embedding=ok cards=3 words=") && line.contains(" passages=3 vectors=3 ms="), "{line}");
+    assert!(line.rsplit('=').next().unwrap().parse::<u64>().unwrap() >= 3500, "{line}");
+    assert_eq!(search(&s, Some(&owner), &[], "zebra")["meaning_search"], json!({"used": false, "reason": "embed-timeout"}));
+    // no card text, no key, no address
+    let err = s.stderr();
+    for secret in ["zebra", "Session store", &owner[3..], r.url.as_str(), url.as_str()] {
+        assert!(!err.contains(secret), "{err}");
+    }
+    assert_eq!(err.matches("keep-warm").count(), 1, "one line per round: {err}");
+}
+
+#[test]
+fn a_failed_warm_round_does_not_open_the_breaker_of_the_searches() {
+    let Some(r) = Redis::get() else { return };
+    let mut f = Fixture::new("warmbreaker");
+    index_with_vectors(&mut f, &r);
+    let url = embedding_server(&f, |n| (n > 0).then_some(Duration::ZERO));
+    let (_, owner) = r.issue("owner", &f.root);
+    let mut env = r.env();
+    env.push(("KS_EMBED_URL", &url));
+    let s = serve(&f.root, &["--keep-warm", "60"], &env);
+    let line = warm_line(&s, Duration::from_secs(20));
+    assert!(line.contains("embedding=failed (embedding server answered 500) cards=3 "), "the index is read anyway: {line}");
+    assert_eq!(search(&s, Some(&owner), &[], "zebra")["meaning_search"], json!({"used": true}), "the breaker stayed closed");
+}
+
+#[test]
+fn a_warm_round_that_hangs_delays_no_search_and_no_stop() {
+    let Some(r) = Redis::get() else { return };
+    let f = Fixture::new("warmhang");
+    f.rebuild(&mut r.index());
+    let url = embedding_server(&f, |_| Some(Duration::from_secs(25)));
+    let mut env = r.env();
+    env.push(("KS_EMBED_URL", &url));
+    let mut s = serve(&f.root, &["--no-auth", "--keep-warm", "60"], &env);
+    std::thread::sleep(Duration::from_millis(300)); // the round is in its embedding call
+    let t = Instant::now();
+    assert_eq!(ids(&search(&s, None, &["redis", "ttl"], ""))[0], f.cards[0].id);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(!s.stderr().contains("keep-warm"), "the round had ended: {}", s.stderr());
+    let t = Instant::now();
+    assert!(Command::new("kill").arg(s.child.id().to_string()).status().unwrap().success());
+    s.child.wait().unwrap();
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+}
+
+#[test]
+fn a_warm_round_without_redis_or_an_index_is_one_line_and_the_server_goes_on() {
+    let f = Fixture::new("warmfail");
+    let s = serve(&f.root, &["--no-auth", "--backend", "file", "--keep-warm", "1"], &[]);
+    let line = warm_line(&s, Duration::from_secs(20));
+    assert!(line.starts_with("ks mcp keep-warm embedding=off redis=failed (") && line.len() < 300, "{line}");
+    assert_eq!(ids(&search(&s, None, &["redis", "ttl"], ""))[0], f.cards[0].id);
+    let Some(r) = Redis::get() else { return };
+    let s = serve(&f.root, &["--no-auth", "--keep-warm", "1"], &r.env());
+    let line = warm_line(&s, Duration::from_secs(20));
+    assert!(line.contains("redis=failed (redis: the card index does not exist"), "{line}");
+    f.rebuild(&mut r.index());
+    assert_eq!(ids(&search(&s, None, &["redis", "ttl"], ""))[0], f.cards[0].id);
+}
+
+#[test]
+fn keep_warm_is_off_by_default_and_refuses_0() {
+    let f = Fixture::new("warmflag");
+    let e = refused(&f.root, &["--no-auth", "--backend", "file", "--keep-warm", "0"], &[]);
+    assert!(e.contains("--keep-warm") && e.contains("0 is not in"), "{e}");
+    let s = serve(&f.root, &["--no-auth", "--backend", "file"], &[]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!s.stderr().contains("keep-warm"), "{}", s.stderr());
 }

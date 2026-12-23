@@ -5,7 +5,7 @@ use ks_core::card::Card;
 use ks_core::collect::{Found, Query, Ranking};
 use ks_core::fusion::embed::Embedder;
 use ks_core::fusion::payload::to_f16_bytes;
-use ks_core::index::{Fingerprints, Index};
+use ks_core::index::{Fingerprints, Index, Warmed};
 use ks_core::passages::{passage_hash, passage_text, rrf, slices, tokens, PassageSearch, PassageSet, VectorCache, DIM};
 use ks_core::vocab::Vocab;
 use std::fs;
@@ -631,4 +631,70 @@ fn the_api_of_the_fingerprints_reads_the_data_directory() {
     let some = of(&d.0);
     assert_ne!(some.long_fp, none.long_fp);
     assert_eq!((some.vocab_fp, some.cards_fp), (none.vocab_fp, none.cards_fp));
+}
+
+// ---------- keeping the index warm ----------
+
+/// Every command one client sends while `f` runs, as MONITOR prints them: (client address, command, arguments).
+fn monitored(env: &Env, f: impl FnOnce()) -> Vec<(String, String, Vec<String>)> {
+    let mut m = env.raw();
+    m.send_packed_command(&redis::cmd("MONITOR").get_packed_command()).unwrap();
+    m.recv_response().unwrap();
+    f();
+    let end = format!("{}end", env.prefix);
+    redis::cmd("ECHO").arg(&end).query::<String>(&mut env.raw()).unwrap();
+    let mut out = vec![];
+    loop {
+        let redis::Value::SimpleString(line) = m.recv_response().unwrap() else { panic!("not a MONITOR line") };
+        if line.contains(&end) {
+            return out;
+        }
+        // 1766.12 [0 127.0.0.1:5000] "GET" "key"
+        let (at, args) = line.split_once("] ").unwrap();
+        let mut args = args.trim_matches('"').split("\" \"").map(str::to_string);
+        out.push((at.rsplit(' ').next().unwrap().to_string(), args.next().unwrap(), args.collect()));
+    }
+}
+
+#[test]
+fn a_warm_round_reads_every_part_a_search_uses_in_small_batches_and_writes_nothing() {
+    let Some(mut env) = Env::new() else { return };
+    env.cards.extend((0..117).map(|i| card(&format!("k{i}"), &format!("Card {i}"))));
+    long_files(&env.d, &env.cards);
+    env.cards[119].skip_reason = Some("paywalled".into());
+    env.rebuild(Some(&fake(&[])));
+    let meta = env.index().meta().unwrap();
+    let docs = meta["doc_prefix"].clone();
+    let words: usize = redis::cmd("HLEN").arg(format!("{docs}words")).query(&mut env.raw()).unwrap();
+
+    let mut idx = env.index();
+    let mut got = None;
+    let log = monitored(&env, || got = Some(idx.warm().unwrap()));
+    assert_eq!(got.unwrap(), Warmed { cards: 119, words, passages: 4, vectors: 4 });
+    let me = &log.iter().find(|(_, c, a)| c == "JSON.MGET" && a[0].starts_with(&docs)).expect("the card documents are read").0;
+    let mine: Vec<_> = log.iter().filter(|(who, _, _)| who == me).collect();
+    let of = |cmd: &str| mine.iter().filter(|(_, c, _)| c == cmd).map(|(_, _, a)| a.clone()).collect::<Vec<_>>();
+
+    // every card a search can return, by the command and the path a search uses, a few at a time
+    let reads = of("JSON.MGET");
+    assert!(reads.iter().all(|a| a.len() <= 50 + 1 && a.last().unwrap() == "$.card"), "{reads:?}");
+    let mut read: Vec<String> = reads.iter().flat_map(|a| a[..a.len() - 1].to_vec()).collect();
+    read.sort();
+    let mut want: Vec<String> = env.cards[..119].iter().map(|c| format!("{docs}{}", c.id)).collect();
+    want.sort();
+    assert_eq!(read, want);
+    // the vectors, the table and the words
+    assert_eq!(of("FT.SEARCH").iter().filter(|a| a[0] == format!("{}idx:vec", env.prefix) && a[1].starts_with("*=>[KNN")).count(), 1);
+    assert_eq!(of("GET"), [[format!("{docs}passages")]]);
+    assert!(!of("HSCAN").is_empty() && of("HSCAN").iter().all(|a| a[0] == format!("{docs}words")));
+    let other: Vec<_> = mine.iter().filter(|(_, c, _)| !["HGETALL", "FT.SEARCH", "JSON.MGET", "GET", "HSCAN"].contains(&c.as_str())).collect();
+    assert!(other.is_empty(), "only reads: {other:?}");
+}
+
+#[test]
+fn a_warm_round_needs_an_index_but_no_passages() {
+    let Some(env) = Env::new() else { return };
+    assert!(env.index().warm().unwrap_err().to_string().contains("does not exist"));
+    env.index().rebuild_with(&env.cards, &vocab(), None, &env.fp()).unwrap();
+    assert_eq!(env.index().warm().unwrap(), Warmed { cards: 3, words: 0, passages: 0, vectors: 0 });
 }

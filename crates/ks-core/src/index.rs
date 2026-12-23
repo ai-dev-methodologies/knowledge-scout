@@ -68,6 +68,9 @@ const DEFAULT_PREFIX: &str = "ks:";
 const TEXT_FIELDS: [&str; 5] = ["title", "summary", "problems", "limits", "elements"];
 const PAGE: usize = 1000;
 const BATCH: usize = 500;
+/// How many card documents one command of a warm round reads. Redis runs one command at a time, so a search waits for at most
+/// one of these: small enough to be short even when the host has to bring the memory back.
+const WARM_BATCH: usize = 50;
 /// How many passages the first vector query asks for; more are fetched while they belong to fewer than `TOP` cards.
 const NEAREST: usize = 400;
 /// The vector index, under the key prefix.
@@ -176,6 +179,15 @@ impl Checked {
     pub fn count(&self, field: &str) -> usize {
         self.0.get(field).and_then(|v| v.parse().ok()).unwrap_or(0)
     }
+}
+
+/// How much one `Index::warm` read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Warmed {
+    pub cards: usize,
+    pub words: usize,
+    pub passages: usize,
+    pub vectors: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -358,6 +370,16 @@ fn as_string(v: &Value) -> Option<String> {
         Value::SimpleString(s) => Some(s.clone()),
         _ => None,
     }
+}
+
+/// The command that reads the cards `ids` of build `b`.
+fn card_docs(b: &Build, ids: &[String]) -> redis::Cmd {
+    let mut cmd = redis::cmd("JSON.MGET");
+    for id in ids {
+        cmd.arg(format!("{}{id}", b.docs));
+    }
+    cmd.arg("$.card");
+    cmd
 }
 
 fn git_sha(dir: &Path) -> Option<String> {
@@ -882,12 +904,7 @@ impl Index {
     fn fetch_cards(&mut self, b: &Build, ids: &[String]) -> Result<Vec<Card>> {
         let mut out = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(BATCH) {
-            let mut cmd = redis::cmd("JSON.MGET");
-            for id in chunk {
-                cmd.arg(format!("{}{id}", b.docs));
-            }
-            cmd.arg("$.card");
-            let replies: Vec<Option<String>> = self.q(&cmd)?;
+            let replies: Vec<Option<String>> = self.q(&card_docs(b, chunk))?;
             for r in replies.into_iter().flatten() {
                 let v: serde_json::Value = serde_json::from_str(&r).map_err(|e| Error::msg(format!("indexed card: {e}")))?;
                 let v = match v {
@@ -1033,6 +1050,63 @@ impl Index {
             }
             k *= 4;
         }
+    }
+
+    /// Read, and throw away, what a search reads from Redis: the card documents, the vectors, the passage table and the
+    /// words of the build that serves. A virtual server's host can take idle memory back without the guest noticing; the
+    /// next read of it is then slow, and this makes that read happen before a search does. Give it a connection of its own:
+    /// it only reads, in small batches, so searches on other connections run in between (the one long command is the
+    /// vector query, which every search by meaning makes too). No error holds a reply, so none holds card text.
+    pub fn warm(&mut self) -> Result<Warmed> {
+        let meta = self.meta()?;
+        self.warm_build(&meta)
+    }
+
+    /// `warm` for the build of `meta`; an error when `meta` no longer serves at the end.
+    fn warm_build(&mut self, meta: &BTreeMap<String, String>) -> Result<Warmed> {
+        let b = Build::of_meta(meta).ok_or_else(missing_index)?;
+        let has = |field: &str| meta.get(field).is_some_and(|n| n != "0");
+        let out = self.read_all(&b, has("passages"), has("passage_vectors"));
+        if self.meta()? != *meta {
+            return Err(Error::msg("redis: the index was rebuilt during the round; the next round reads the new one"));
+        }
+        out
+    }
+
+    fn read_all(&mut self, b: &Build, passages: bool, vectors: bool) -> Result<Warmed> {
+        // replies are taken as plain values: a failed conversion would put the reply into the error
+        let unexpected = || Error::msg("redis: unexpected reply");
+        let mut w = Warmed { cards: 0, words: 0, passages: 0, vectors: 0 };
+        for ids in self.candidate_ids(b, "@eligible:{1}")?.chunks(WARM_BATCH) {
+            let Value::Array(docs) = self.q(&card_docs(b, ids))? else { return Err(unexpected()) };
+            w.cards += docs.iter().filter(|d| **d != Value::Nil).count();
+        }
+        if vectors {
+            // a FLAT index has no shortcut: one query, whatever its vector, compares every stored one
+            let index = self.k(VECTORS);
+            let mut q = [0f32; DIM];
+            q[0] = 1.0;
+            let mut cmd = redis::cmd("FT.SEARCH");
+            cmd.arg(&index).arg("*=>[KNN 1 @v $q]").arg("PARAMS").arg(2).arg("q").arg(to_f16_bytes(&q)).arg("NOCONTENT").arg("DIALECT").arg(2);
+            self.q::<Value>(&cmd)?;
+            w.vectors = self.search_total(&index, "*")?;
+        }
+        if passages {
+            if let Value::BulkString(table) = self.q(redis::cmd("GET").arg(format!("{}passages", b.docs)))? {
+                w.passages = table.len() / 32;
+            }
+            let mut cursor = "0".to_string();
+            loop {
+                let Value::Array(page) = self.q(redis::cmd("HSCAN").arg(format!("{}words", b.docs)).arg(&cursor).arg("COUNT").arg(BATCH))? else { return Err(unexpected()) };
+                let [next, Value::Array(words)] = page.as_slice() else { return Err(unexpected()) };
+                w.words += words.len() / 2;
+                cursor = as_string(next).ok_or_else(unexpected)?;
+                if cursor == "0" {
+                    break;
+                }
+            }
+        }
+        Ok(w)
     }
 
     /// Same results as `collect::collect_ranked` over the cards that were indexed (see the module docs), from the build
@@ -1310,6 +1384,22 @@ mod tests {
         assert_eq!(keys(&mut con, &format!("{}*", old.docs)), 0);
         assert_eq!(titles(&mut idx, &vocab), ["New notes"]);
         assert!(idx.unlock_rebuild(&token).unwrap());
+    }
+
+    #[test]
+    fn a_warm_round_that_a_rebuild_overtakes_says_so() {
+        let Some(url) = crate::testkit::test_redis_url() else { return };
+        let prefix = format!("kstest-unit-warm-{}:", std::process::id());
+        let _purge = Purge(url.clone(), prefix.clone());
+        let mut idx = Index::connect(&url, &prefix).unwrap();
+        let vocab = Vocab::from_json(r#"{"version":1,"terms":[]}"#, "t").unwrap();
+        idx.rebuild(&[titled("path:a", "Old notes")], &vocab, None).unwrap();
+        let old = idx.meta().unwrap();
+        idx.rebuild(&[titled("path:a", "New notes")], &vocab, None).unwrap();
+        // the round read the meta, then the rebuild switched and dropped that build
+        let e = idx.warm_build(&old).unwrap_err().to_string();
+        assert!(e.contains("rebuilt during the round"), "{e}");
+        assert_eq!(idx.warm().unwrap().cards, 1, "the next round reads the new build");
     }
 
     #[test]

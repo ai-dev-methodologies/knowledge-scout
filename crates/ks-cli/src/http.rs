@@ -10,9 +10,11 @@
 //! - Before listening (exit code 2, no listening line): `--no-auth` only on a loopback address; on any other address an
 //!   active key of at least `--min-role` must exist; when readers can connect, every card must be `scope: public`.
 //! - stderr: `ks mcp allowed hosts: …`, `ks mcp listening on <addr>`, then one line per request (key id, role, method,
-//!   tool, latency, status). Never the Authorization header or a key.
+//!   tool, latency, status). Never the Authorization header or a key. With `--keep-warm` also one line per round
+//!   (`keep_warm`).
 //!
 //! Out of scope (backlog): OAuth, rate limits, an audit log, TLS (put a tunnel or a proxy in front).
+use crate::keep_warm;
 use crate::mcp::{self, Ks};
 use crate::Backend;
 use anyhow::{anyhow, bail, Context, Result};
@@ -43,6 +45,8 @@ pub struct HttpOpts {
     pub allowed_origins: Vec<String>,
     pub min_role: Role,
     pub no_auth: bool,
+    /// Minutes between two rounds of `keep_warm`; None: off.
+    pub keep_warm: Option<u32>,
 }
 
 type Body = BoxBody<Bytes, Infallible>;
@@ -237,6 +241,9 @@ pub fn serve_http(data: PathBuf, vocab: Option<PathBuf>, backend: Backend, o: Ht
         let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| format!("cannot listen on {addr}"))?;
         eprintln!("ks mcp allowed hosts: {}", hosts.join(", "));
         eprintln!("ks mcp listening on {}", listener.local_addr()?);
+        if let Some(minutes) = o.keep_warm {
+            keep_warm::start(minutes)?;
+        }
         loop {
             let stream = match listener.accept().await {
                 Ok((s, _)) => s,

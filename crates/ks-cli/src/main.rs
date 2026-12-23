@@ -4,6 +4,7 @@ mod discover;
 mod eval;
 mod fusion;
 mod http;
+mod keep_warm;
 mod mcp;
 
 use anyhow::{bail, Context, Result};
@@ -193,6 +194,9 @@ struct ServeArgs {
     /// No keys: every request is a reader. Only on a loopback address
     #[arg(long, requires = "http")]
     no_auth: bool,
+    /// Read what a search uses (one embedding, and the index in Redis) at start and again MINUTES after each round, so that it stays in memory. For a server whose host takes idle memory back; off by default
+    #[arg(long, value_name = "MINUTES", requires = "http", value_parser = clap::value_parser!(u32).range(1..))]
+    keep_warm: Option<u32>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -620,7 +624,7 @@ fn mcp_serve(a: ServeArgs) -> Result<ExitCode> {
         None => mcp::serve(a.data, a.vocab, a.backend)?,
         Some(addr) => {
             let min_role = a.min_role.map_or(Role::Reader, RoleArg::role);
-            let opts = http::HttpOpts { addr, allowed_hosts: a.allowed_host, allowed_origins: a.allowed_origin, min_role, no_auth: a.no_auth };
+            let opts = http::HttpOpts { addr, allowed_hosts: a.allowed_host, allowed_origins: a.allowed_origin, min_role, no_auth: a.no_auth, keep_warm: a.keep_warm };
             http::serve_http(a.data, a.vocab, a.backend, opts)?
         }
     }
