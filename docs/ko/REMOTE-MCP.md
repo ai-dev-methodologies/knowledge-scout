@@ -39,6 +39,8 @@ ks mcp serve --data <data> --http 127.0.0.1:8790 --min-role reader
 
 ## 사용자: 키로 연결한다
 
+운영자가 준 주소와 키만 있으면 됩니다. 내 컴퓨터에는 Redis도 `ks`도 임베딩 모델도 카드도 필요 없습니다. 질문의 임베딩은 서버가 합니다.
+
 운영자의 호스트로 터널을 열고, Claude Code가 로컬 쪽 끝을 보게 합니다. 자리표시자를 바꿔 쓰세요.
 
 ```bash
@@ -59,7 +61,7 @@ ssh -L 8790:127.0.0.1:8790 <ssh-host>
 
 키는 `KS_KEY` 환경 변수에 넣습니다(운영자가 준 키 파일에서 읽으세요. 명령줄에 붙여 넣으면 셸 기록에 남습니다). 쓰는 Claude Code 버전이 `headers` 안의 `${VAR}`를 풀어 주는지 확인하세요. 설정에서 `allowedMcpServers`로 MCP 서버를 제한했다면 이 서버도 허용해야 합니다. 허용하지 않으면 Claude Code가 이 서버를 막아 연결되지 않고 도구도 보이지 않습니다(`claude -p`에서는 stderr에 `Warning: MCP server blocked by enterprise policy: <이름>`이 나옵니다).
 
-Claude Code 플러그인의 `/ks:search`도 이 서버로 쓸 수 있습니다. 카드를 적용한 결과를 기록하는 기능(`ks_record`)은 쓸 수 없습니다.
+Claude Code 플러그인의 `/ks:search`도 이 서버로 쓸 수 있습니다. 플러그인을 설치하고 설정값은 비워 두세요. 그러면 플러그인의 로컬 서버는 시작하지 않고 스킬은 원격 서버를 씁니다. 카드를 적용한 결과를 기록하는 기능(`ks_record`)은 쓸 수 없습니다.
 
 응답: 키가 없거나 틀리거나 폐기됐으면 401, `--min-role`보다 낮은 역할이거나 허용되지 않은 Host면 403입니다.
 

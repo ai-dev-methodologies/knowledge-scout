@@ -39,6 +39,8 @@ ks mcp serve --data <data> --http 127.0.0.1:8790 --min-role reader
 
 ## User: connect with the key
 
+You need the operator's address and key, and nothing else on your computer: no Redis, no `ks`, no embedding model, no cards. The server embeds your question.
+
 Open a tunnel to the operator's host, then point Claude Code at the local end. Replace the placeholders.
 
 ```bash
@@ -59,7 +61,7 @@ ssh -L 8790:127.0.0.1:8790 <ssh-host>
 
 Put the key in the `KS_KEY` environment variable (read it from the key file the operator gave you; do not paste it into a command line, where it would stay in shell history). Check that your Claude Code version expands `${VAR}` inside `headers`. If your settings restrict MCP servers with `allowedMcpServers`, allow this server too. Otherwise Claude Code blocks it: the server does not connect and its tools are missing (`claude -p` prints `Warning: MCP server blocked by enterprise policy: <name>` on stderr).
 
-`/ks:search` of the Claude Code plugin works with this server too. Recording how a card worked out (`ks_record`) does not.
+`/ks:search` of the Claude Code plugin works with this server too. Install the plugin and leave its own values unset: its local server then does not start, and the skill uses the remote one. Recording how a card worked out (`ks_record`) does not.
 
 Responses: 401 for a missing, wrong, or revoked key; 403 for a role below `--min-role` or a Host that is not allowed.
 

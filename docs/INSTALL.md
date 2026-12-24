@@ -4,6 +4,8 @@
 
 Supported platforms: developed and used in practice on macOS. On Linux the full test suite passes in CI (ubuntu), and the search server (`ks mcp serve`) runs in practice; browser collection there has not been verified. Windows is not supported.
 
+This page is for the operator, who holds the cards. If someone gave you an address and a key to search their cards, you need none of it: see [REMOTE-MCP](REMOTE-MCP.md#user-connect-with-the-key).
+
 ## 1. Redis
 
 The search index lives in Redis. Create a `.env` file at the repository root containing `KS_REDIS_PASSWORD=<password>` (to change the port, also set `KS_REDIS_PORT`; the default is 6379), then start Redis. `.env` is not committed to git, so the password never goes into the repository.
