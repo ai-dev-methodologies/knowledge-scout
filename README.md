@@ -39,7 +39,7 @@ Four decisions shape it:
 | Works today | Next |
 | --- | --- |
 | Search by words and meaning, over cards and long summaries. The result says when meaning search was off | Start Redis, `ks` and the embedding model with one `docker compose` command |
-| Remote MCP with issued keys, reached through an SSH tunnel | Embed new passages on the server, in the background |
+| Remote MCP with issued keys, reached through an SSH tunnel. The server embeds new passages in the background | Searches that do not queue behind one another while the embedding model is slow |
 | Finding and fetching new articles (`ks discover`, `ks collect`) | Smaller passages |
 | A search-quality check in CI (`ks eval`) | A better card ranking by default |
 

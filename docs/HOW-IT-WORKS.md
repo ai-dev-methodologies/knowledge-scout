@@ -92,7 +92,7 @@ The search server does all the work. A person who searches connects an AI sessio
 |---|---|---|
 | Files (`cards/`, `long/`, `vocab/`) | git, copied to the server | Works |
 | Redis, `ks mcp serve`, the embedding model for questions | The server | Works. The operator sets up each part by hand |
-| Embeddings of new passages | The server, in the background after the word index is live | Not yet. `ks index rebuild` finishes embedding before it switches, so a large batch is embedded on a faster machine and its vector file is copied over |
+| Embeddings of new passages | The server, in the background after the word index is live | Works, with two rebuilds ([below](#new-passages-without-stopping-the-search)) |
 | Starting everything with one `docker compose` command | The server | Not yet. The compose file starts Redis only |
 | Telling the user that meaning search was off | The search result | Works. `meaning_search` has `used` and, when that is false, a `reason`. A reader key does not get it |
 
@@ -102,6 +102,15 @@ The embedding model stays off the client on purpose. Otherwise every user would 
 
 - **Swap in the guest.** An idle model can be moved to swap and then need longer than 3 seconds to wake up (3.7 s measured on my server). Set `MemorySwapMax=0` in the systemd unit of the embedding server and restart it.
 - **The host, the larger cause.** The provider's host can take idle memory back. The guest sees no swap and no disk reads, yet the first touch of that memory runs at about 30 MB/s. After 5.5 idle hours the first search took 7.9 s, against 0.5 s when warm, and it lost meaning search. Turning swap off did not fix that. `--keep-warm 10` prevents this. On the same server, with 20,269 cards, the first search after 4.3 idle hours took 0.9 s, and two searches sent just before the next round took 0.6 s each. All three used meaning search. These are three measurements on one server. Without the flag, memory there stayed warm for 30 idle minutes and was cold after 60. At start, and again 10 minutes after each round, the server then reads what a search uses: one embedding call, the check of the files, the vocabulary and the index in Redis. A round is long even when everything is warm: with 20,256 cards on a local machine it was about 25,000 short queries and took 10 s. To see whether the pause is short enough, compare the `ms=` in the log with that of a round run right after another one (restart the server just after a round ends). Shorten the pause only if it is clearly higher.
+
+### New passages without stopping the search
+
+After the files on the server change, rebuild twice:
+
+1. `ks index rebuild` with `KS_EMBED_URL` empty. It takes about a minute. New cards are found by words at once, and passages that already have a vector by meaning too.
+2. `ks index rebuild` again in the background, with `KS_EMBED_URL` naming a **second** embedding server. It embeds what is missing, and the first index serves until this one is ready. It can be stopped at any time: finished vectors are kept in `.cache/`.
+
+The second embedding server keeps questions fast: one that is busy with passages would answer them late. Give it a low priority (`Nice=19`) and fewer threads. On my server (8 cores, no GPU) the second one ran with 2 threads and a CPU limit of 150%: 2,791 new passages took about 4 hours, and of 60 questions sent meanwhile the slowest took 1.4 s to embed. With 3 threads and 300% some questions missed the 3-second limit and were searched by words only. Stop the background rebuild before the files change again, or it switches to an index of the old files and search is refused until the next rebuild.
 
 ## Rules for running it
 
