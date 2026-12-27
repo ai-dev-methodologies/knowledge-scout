@@ -183,7 +183,7 @@ The reference deployment applies a cap of 10 this way in its card-selection step
 | keyword search, and no such tag | 0.45 |
 | automatically added tags only | left out |
 
-An article left out is not recorded, so a changed value offers it again. Articles a person picked pass these minimums too. So far the deployment applies them only when it chooses which fetched articles become cards. Its collector does not apply them yet. `ks` has one acceptance threshold, `selection.tau_hi`, and none per route. To do the same, apply the minimums in your own selection step. [The measurement](#topic-fit-by-how-an-article-was-found) shows what they rest on.
+An article left out is not recorded, so a changed value offers it again. Articles a person picked pass these minimums too. The deployment applies them twice: when it chooses which listed articles to fetch (since 2026-12-28), and again when it chooses which fetched ones become cards. `ks` has one acceptance threshold, `selection.tau_hi`, and none per route. To do the same, set `tau_hi`, `tau_hi_min` and `tau_hi_max` to 1.0 and `tau_lo` to 0, so that `ks` accepts nothing itself and keeps scored articles for review. A script of yours then picks among them and records each pick with `ks discover decide --dir <dir> --id <id> --accept --reason <why>`. [The measurement](#topic-fit-by-how-an-article-was-found) shows what they rest on.
 
 ### Leave automatic tag expansion off unless you review it
 

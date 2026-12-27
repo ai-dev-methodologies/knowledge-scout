@@ -110,7 +110,7 @@ The goal is a pool that keeps taking in a few new articles on your topics, withi
 
 | Choice | Next |
 | --- | --- |
-| Collect less | Cap the articles a topic takes in per day, and ask a higher score of those found by tag than by search. One deployment tries this with its own script, so far only when it chooses which fetched articles become cards; `ks` does not do it yet, and the effect on search is not measured |
+| Collect less | Cap the articles a topic takes in per day, and ask a higher score of those found by tag than by search. One deployment tries this with its own script; `ks` does not do it yet, and the effect on search is not measured |
 | Collect less | After the one-off collection of past articles, [fetch new ones on a timer](docs/collection-policy.md#move-from-the-first-backfill-to-scheduled-collection) |
 | Start simple | Smaller passages, a better default card ranking, and no search kept waiting by another one while the embedding model is slow |
 | Nothing to manage | For the operator: start Redis, `ks` and the embedding model with one `docker compose` command |
