@@ -21,12 +21,18 @@ If the task description is empty, ask what the user wants to do and stop.
 ## Procedure
 
 1. **Interpret the query**
-   - `terms`: technical terms taken from the task, plus short Korean problem phrases (cards describe their problems in Korean). At most 32, each at most 64 characters.
-     - Write English terms in lowercase hyphenated form (for example `request-id`). The server normalizes them and resolves aliases, but a term that is not in the vocabulary matches only when those characters appear in a card body.
-     - If `terms` contains even one value, `query` is not used for match computation. Put every important word in `terms`.
+   - `terms`: technical terms taken from the task, plus short problem phrases in the language of the cards (Korean or English; the `problems` of a result show which). While you do not know it: Korean if the user writes in Korean, else each phrase in both English and Korean. At most 32, each at most 64 characters; if that is too few, drop phrases before words.
+     - Technical terms only: write them in lowercase hyphenated form (for example `request-id`). The server normalizes them and resolves aliases, but a term that is not in the vocabulary matches only when those characters appear in a card, so give the words of such a term separately too.
+     - Problem phrases: write them as a card would, with spaces. A phrase matches only a card that has it character for character, so a task put in other words than the card's finds nothing by its phrases alone.
+     - With every English phrase, also give its key words, one per entry, in their base form: `slow login after deploy` and `cache keys expiring together` go with `slow`, `login`, `deploy`, `cache`, `expire`. There is no stemming, but a word is also found inside a longer one (`expire` in `expired`; not in `expiry`, so give both). Leave out words such as `to`, `is` and `after`.
+     - If `terms` contains even one value, `query` is not matched against the cards (it only helps to search the long summaries). Put every important word in `terms`.
    - `query`: the task written in one or two sentences. At most 512 characters.
    - Omit `limit` (default 40).
-2. **Call `ks_search`**. `unknown_terms` in the response are terms missing from the vocabulary, so they match only by body characters. If there are 0 candidates, rephrase the terms listed in `unknown_terms` and call once more, only once. If there are still 0, report the `terms` used, `unknown_terms`, and `scope.l1_cards`, and finish. If an error says the index is stale (with a rebuild instruction), relay that message as is and stop.
+2. **Call `ks_search`**. `unknown_terms` in the response are terms missing from the vocabulary, so they match only by body characters. Retry at most 1 time per task (2 calls in all), in either of these cases:
+   - There are 0 candidates: rephrase the terms listed in `unknown_terms`, and add the words and phrases in the other language (Korean or English) if the first call had only one.
+   - The candidates' `problems` are in a language none of your phrases were in: write the words and phrases in that language.
+
+   If there are still 0, report the `terms` used, `unknown_terms`, and `scope.l1_cards`, and finish. If an error says the index is stale (with a rebuild instruction), relay that message as is and stop.
 3. **Judge**. First read `${CLAUDE_SKILL_DIR}/references/judging.md`, then decide A, B, C, or exclude for each candidate according to its rules.
    - Cite the evidence verbatim from the card's `problems` and `summary`.
    - Do not use `limits` as evidence for the judgment. Quote them as they are in the table.

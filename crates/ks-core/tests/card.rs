@@ -96,6 +96,91 @@ fn rendered_format_has_frontmatter_and_body_sections() {
     assert!(!Card::new("k").render().contains("reusable_elements"), "v1 cards omit the optional field");
 }
 
+fn english() -> Card {
+    let mut c = full();
+    c.problems = vec!["stale cache after a deploy".into(), "slow responses while the cache is rebuilt".into()];
+    c.summary = vec!["How a widget cache changed its expiry policy.".into(), "Keys get a jittered time to live.".into(), "A made-up example without measurements.".into()];
+    c.limits = "Assumes a single made-up service.".into();
+    c
+}
+
+fn body(md: &str) -> &str {
+    md.split_once("\n---\n").unwrap().1
+}
+
+#[test]
+fn an_english_card_is_written_with_english_headings() {
+    let c = english();
+    let md = c.render();
+    assert!(body(&md).starts_with("\n## Summary\n\n- How a widget cache") && body(&md).contains("\n## Limits\n\nAssumes a single"), "{md}");
+    assert!(!md.contains("## 요약") && !md.contains("## 한계"), "{md}");
+    assert_eq!(Card::parse(&md).unwrap(), c, "{md}");
+    assert_eq!(Card::parse(&md).unwrap().render(), md, "render is stable");
+}
+
+#[test]
+fn the_headings_follow_the_hangul_in_the_problems() {
+    // one entry with Hangul is enough; a card without problems (a skipped one) stays as before
+    let mut mixed = english();
+    mixed.problems.push("캐시 만료".into());
+    for c in [mixed, Card::new("k"), full()] {
+        let md = c.render();
+        assert!(md.contains("\n## 요약\n") && md.contains("\n## 한계\n") && !md.contains("## Summary") && !md.contains("## Limits"), "{md}");
+        assert_eq!(Card::parse(&md).unwrap(), c);
+    }
+    // either pair of headings is read, whatever the problems say
+    let c = english();
+    let by_hand = c.render().replace("## Summary", "## 요약").replace("## Limits", "## 한계");
+    assert_eq!(Card::parse(&by_hand).unwrap(), c);
+    let c = full();
+    let by_hand = c.render().replace("## 요약", "## Summary").replace("## 한계", "## Limits");
+    assert_eq!(Card::parse(&by_hand).unwrap(), c);
+}
+
+#[test]
+fn headings_of_two_languages_in_one_card_are_an_error() {
+    for (c, from, to) in [(english(), "## Limits", "## 한계"), (english(), "## Summary", "## 요약"), (full(), "## 한계", "## Limits"), (full(), "## 요약", "## Summary")] {
+        let md = c.render().replace(from, to);
+        let e = Card::parse(&md).unwrap_err().to_string();
+        assert!(e.contains("two languages") && e.contains("## 요약") && e.contains("## Summary"), "{from} -> {to}: {e}");
+    }
+    let stray = english().render().replace("## Summary\n\n", "## Summary\n\nstray prose line\n");
+    let e = Card::parse(&stray).unwrap_err().to_string();
+    assert!(e.contains("unexpected line in ## Summary"), "{e}");
+    let twice = english().render() + "\n## Summary\n";
+    assert!(Card::parse(&twice).unwrap_err().to_string().contains("duplicate section"));
+}
+
+#[test]
+fn a_heading_of_the_other_language_inside_the_limits_is_text() {
+    for (mut c, other) in [(full(), ["## Summary", "## Limits"]), (english(), ["## 요약", "## 한계"])] {
+        for heading in other {
+            c.limits = format!("Covers one part of the source.\n\n{heading}\nand its text");
+            let md = c.render();
+            assert_eq!(Card::parse(&md).unwrap(), c, "{md}");
+        }
+    }
+}
+
+#[test]
+fn hangul_in_any_encoding_keeps_the_korean_headings() {
+    let mut c = english();
+    c.problems = vec!["Redis \u{110f}\u{1162}\u{1109}\u{1175}".into(), "Redis \u{ffa1}\u{ffc2}".into()];
+    let md = c.render();
+    assert!(md.contains("\n## 요약\n") && md.contains("\n## 한계\n"), "{md}");
+}
+
+#[test]
+fn from_kit_keeps_an_english_card_representable() {
+    let vocab = Vocab::from_json(r#"{"version":1,"terms":[]}"#, "t").unwrap();
+    let kit = |limits: &str| json!({"card_key": "k", "problem_keywords": ["stale cache", "slow requests"], "summary_3l": ["a", "b", "c"], "limits": limits});
+    let c = Card::from_kit(&kit("One made-up service."), &vocab, Scope::Private).unwrap();
+    assert!(c.render().contains("\n## Summary\n") && c.render().contains("\n## Limits\n\nOne made-up service.\n"), "{}", c.render());
+    for (heading, representable) in [("## Summary", false), ("## Limits", false), ("## 요약", true), ("## 한계", true)] {
+        assert_eq!(Card::from_kit(&kit(&format!("fake\n{heading}\nheading inside limits")), &vocab, Scope::Private).is_ok(), representable, "{heading}");
+    }
+}
+
 #[test]
 fn parse_rejects_malformed_files() {
     assert!(Card::parse("no frontmatter").is_err());

@@ -292,6 +292,13 @@ fn help_lists_redis_but_hides_the_file_backend() {
     }
 }
 
+/// `/ks:add` asks this before it drafts an English card: `ks` 0.4.0 has the same version number and no such words.
+#[test]
+fn validate_help_says_that_english_cards_are_taken() {
+    let o = ks(&[&"card", &"validate", &"--help"]);
+    assert!(o.status.success() && out(&o).contains("Korean or English"), "{}{}", out(&o), err(&o));
+}
+
 #[test]
 fn search_defaults_to_the_redis_backend_and_rejects_unknown_backends() {
     let f = fixture();

@@ -76,7 +76,7 @@ Take the first row that fits:
 
 ## Example (a made-up example)
 
-Task: "I want to find slow requests in web server logs and narrow down candidate causes". The terms used are `request-id`, `latency`, and the Korean problem phrase meaning "narrowing down the cause from logs alone". Cards are written in Korean; their sentences are shown here in English translation.
+Task: "I want to find slow requests in web server logs and narrow down candidate causes". The terms used are `request-id`, `latency`, the problem phrase "narrowing down the cause from logs alone", written in the language of the cards, and its key words `slow`, `request`, `narrow`, `cause`, `log`. Card sentences are shown here in English; in a Korean pool they are Korean.
 
 | Card | Card sentence | Tier | Reason |
 | --- | --- | --- | --- |

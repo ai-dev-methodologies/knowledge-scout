@@ -409,6 +409,114 @@ async fn search_and_get_refuse_an_index_built_with_another_schema_version() {
     c.cancel().await.unwrap();
 }
 
+// ---------------------------------------------------------------- English cards
+
+/// An L1 kit record of an English card, as a user's own script would hand it to `ks card import`. Made up.
+fn english_kit(id: &str, title: &str, tech: &[&str], problems: &[&str], summary: &str) -> Value {
+    json!({
+        "schema": "card-v1", "card_key": format!("https://m.com/{id}"), "tier": "L1", "topic": "topic-en", "title": title,
+        "source_url": format!("https://m.com/{id}"), "skip_reason": null, "tech_keywords": tech, "problem_keywords": problems,
+        "summary_3l": [summary, "Gives every key a jittered time to live.", "A made-up example without measurements."],
+        "evidence_type": "tutorial", "limits": "Assumes a single made-up service.",
+    })
+}
+
+fn ks_ok(args: &[&std::ffi::OsStr], env: &[(&str, &str)]) -> Value {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_ks"));
+    for k in ["KS_REDIS_URL", "KS_REDIS_PASSWORD", "KS_REDIS_HOST", "KS_REDIS_PORT", "KS_KEY_PREFIX", "KS_EMBED_URL"] {
+        c.env_remove(k);
+    }
+    c.env("KS_REDIS_URL", "redis://127.0.0.1:1").args(args).envs(env.iter().copied());
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "ks {args:?}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+/// `ks card import` of two English kit records into a pool of their own, then `ks card validate`.
+fn english_pool() -> Fixture {
+    let root = std::env::temp_dir().join(format!("ks-mcp-{}-english", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("kit")).unwrap();
+    fs::create_dir_all(root.join("vocab")).unwrap();
+    fs::write(root.join("vocab/terms.json"), VOCAB).unwrap();
+    let cache = english_kit(
+        "cache",
+        "Expiry notes for a session store",
+        &["redis", "ttl", "kafka"],
+        &["many cached sessions expire at the same moment and stall the store", "login is slow after a deploy"],
+        "How a session store spread out the expiry of its cached entries.",
+    );
+    let logs = english_kit(
+        "logs",
+        "Shipping logs cheaply",
+        &["kafka", "flink", "spark"],
+        &["log storage cost grows quickly", "searching old logs takes minutes"],
+        "How a team moved cold logs to cheaper storage.",
+    );
+    fs::write(root.join("kit/en.jsonl"), format!("{cache}\n{logs}\n")).unwrap();
+    let (kit, vocab, cards) = (root.join("kit"), root.join("vocab/terms.json"), root.join("cards"));
+    let report = ks_ok(&["card".as_ref(), "import".as_ref(), "--jsonl-dir".as_ref(), kit.as_ref(), "--vocab".as_ref(), vocab.as_ref(), "--out".as_ref(), cards.as_ref()], &[]);
+    assert_eq!((report["imported"].clone(), report["invalid"].clone(), report["errors"].clone()), (json!(2), json!([]), json!([])), "{report}");
+    let report = ks_ok(&["card".as_ref(), "validate".as_ref(), "--data".as_ref(), root.as_ref()], &[]);
+    assert_eq!((report["valid"].clone(), report["invalid"].clone()), (json!(2), json!(0)), "{report}");
+    Fixture { root, cards: vec![] }
+}
+
+async fn check_english_search(c: &Client, f: &Fixture) {
+    let id = ks_core::card::card_id("https://m.com/cache");
+    // a question alone: its words are matched against the English problems and summary
+    let v = json_of(&call(c, "ks_search", json!({"query": "cached sessions expire together and the store stalls"})).await);
+    let first = &v["candidates"][0];
+    assert_eq!(first["id"], json!(id), "{v}");
+    assert_eq!(first["problems"][0], "many cached sessions expire at the same moment and stall the store");
+    assert_eq!(first["limits"], "Assumes a single made-up service.");
+    let hits = first["text_hits"].as_array().unwrap();
+    assert!(["cached", "sessions", "expire", "store"].iter().all(|w| hits.contains(&json!(w))), "{v}");
+    // phrases as terms match only what a card spells character for character ...
+    let v = json_of(&call(c, "ks_search", json!({"terms": ["log storage cost", "searching old logs"], "query": "x"})).await);
+    assert_eq!(v["candidates"][0]["id"], json!(ks_core::card::card_id("https://m.com/logs")), "{v}");
+    assert_eq!(v["candidates"].as_array().unwrap().len(), 1, "{v}");
+    // ... so a task in other words than the card's finds nothing by its phrases, whatever `query` says
+    let query = "logins are slow after we deploy because cache keys expire together";
+    let phrases = ["slow login after deploy", "cache keys expiring together"];
+    let v = json_of(&call(c, "ks_search", json!({"terms": phrases, "query": query})).await);
+    assert_eq!(v["candidates"], json!([]), "{v}");
+    // with the words of those phrases in their base form next to them, as the search skill sends them, it is found
+    let terms: Vec<&str> = phrases.into_iter().chain(["login", "slow", "deploy", "cache", "expire"]).collect();
+    let v = json_of(&call(c, "ks_search", json!({"terms": terms, "query": query})).await);
+    assert_eq!(v["candidates"][0]["id"], json!(id), "{v}");
+    assert_eq!(v["candidates"][0]["text_hits"], json!(["login", "slow", "deploy", "cache", "expire"]), "{v}");
+    let md = text(&call(c, "ks_get", json!({"id": id})).await);
+    assert_eq!(md, fs::read_to_string(f.root.join(format!("cards/topic-en/{id}.md"))).unwrap());
+    assert!(md.contains("\n## Summary\n") && md.contains("\n## Limits\n") && !md.contains("## 요약"), "{md}");
+    // nothing tells the model to write its search phrases in one language
+    for t in c.list_all_tools().await.unwrap() {
+        let shown = format!("{}{}", t.description.as_deref().unwrap_or(""), serde_json::to_value(&t.input_schema).unwrap());
+        assert!(!shown.contains("Korean problem phrases"), "{}: {shown}", t.name);
+        assert!(t.name != "ks_search" || shown.contains("the language of the cards"), "{shown}");
+        // and it says that phrases alone are not enough
+        assert!(t.name != "ks_search" || (shown.contains("character for character") && shown.contains("base form")), "{shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn english_cards_are_imported_validated_indexed_and_found_by_ks_search() {
+    let f = english_pool();
+    let c = connect(&f.root, &["--backend", "file"], &[]).await;
+    check_english_search(&c, &f).await;
+    c.cancel().await.unwrap();
+
+    let Some(url) = ks_core::testkit::test_redis_url() else { return };
+    let prefix = format!("kstest-mcp-english-{}:", std::process::id());
+    let _purge = Purge(url.clone(), prefix.clone());
+    let env = [("KS_REDIS_URL", url.as_str()), ("KS_KEY_PREFIX", prefix.as_str())];
+    let report = ks_ok(&["index".as_ref(), "rebuild".as_ref(), "--data".as_ref(), f.root.as_ref()], &env);
+    assert_eq!((report["cards"].clone(), report["eligible"].clone()), (json!(2), json!(2)), "{report}");
+    let c = connect(&f.root, &[], &env).await;
+    check_english_search(&c, &f).await;
+    c.cancel().await.unwrap();
+}
+
 // ---------------------------------------------------------------- the topic policy (`--topic-policy`)
 
 /// `ks_search` over stdio for two `ttl`/`kafka` candidates of the default fixture, as `ks` answered before the topic

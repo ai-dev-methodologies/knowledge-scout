@@ -12,11 +12,40 @@ pub const SKIP_REASONS: [&str; 4] = ["not_technical", "not_an_article", "unreada
 // `(?i-u)`: ASCII-only case folding, like a JS /i regex without the u flag.
 static URL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)https?://").unwrap());
 static MEDIUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)medium\.com").unwrap());
-static INJECT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)ignore (all|previous|the above)").unwrap());
+// Not in the .mjs: `all` must end there, so that "ignore allowed origins" passes ("ignore previously given ..." does not).
+static INJECT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)ignore (all(?u-i:[^A-Za-z]|$)|previous|the above)").unwrap());
 static TECH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9+.#-]*$").unwrap());
 
-fn is_hangul(c: char) -> bool {
+/// Hangul as it is usually written: precomposed syllables and the letters of a keyboard.
+fn is_composed_hangul(c: char) -> bool {
     ('\u{3131}'..='\u{318e}').contains(&c) || ('\u{ac00}'..='\u{d7a3}').contains(&c)
+}
+
+/// Hangul in any encoding: also the conjoining jamo a decomposed text (NFD) is made of, and the halfwidth jamo.
+pub(crate) fn is_hangul(c: char) -> bool {
+    is_composed_hangul(c) || matches!(c, '\u{1100}'..='\u{11ff}' | '\u{a960}'..='\u{a97f}' | '\u{d7b0}'..='\u{d7ff}' | '\u{ffa0}'..='\u{ffdc}')
+}
+
+fn is_latin(c: char) -> bool {
+    c.is_alphabetic() && (c.is_ascii() || ('\u{c0}'..='\u{24f}').contains(&c))
+}
+
+/// What a problem phrase must be, if `s` is not that. In a Korean card (`korean`) it has composed Hangul, which is what a
+/// search is typed in, and at most 40 characters; else it has Latin letters and may be twice as long, because English
+/// takes more characters to say the same.
+fn problem_fault(s: &str, korean: bool) -> Option<&'static str> {
+    let has = |f: fn(char) -> bool| s.chars().any(f);
+    if !korean {
+        return (js_len(s) > 80 || !has(is_latin)).then_some("without Hangul: <=80 chars, with Latin letters");
+    }
+    if has(is_composed_hangul) {
+        return (js_len(s) > 40).then_some("with Hangul: <=40 chars");
+    }
+    Some(if has(is_hangul) {
+        "its Hangul is decomposed or halfwidth; write it in composed syllables (NFC)"
+    } else {
+        "another entry has Hangul and this one has none; a card is in one language, so write them all in Korean or all in English"
+    })
 }
 
 /// JSON.stringify(v), with a missing value printed as `undefined`.
@@ -75,16 +104,30 @@ pub fn validate_l1(card: &Value) -> Vec<String> {
         _ => errs.push("tech_keywords: need an array of 3..8 items".to_string()),
     }
 
+    let has_hangul = |v: &Value| v.as_str().is_some_and(|s| s.chars().any(is_hangul));
+    // a card is Korean when a problem phrase has Hangul, else English; without phrases it is neither
+    let mut english = false;
     match card.get("problem_keywords").and_then(Value::as_array) {
         Some(pk) if (2..=5).contains(&pk.len()) => {
+            english = !pk.iter().any(has_hangul);
             for k in pk {
-                match k.as_str() {
-                    Some(s) if !js_trim(s).is_empty() && js_len(s) <= 40 && s.chars().any(is_hangul) => guard_text("problem_keywords", s, &mut errs),
-                    _ => errs.push(format!("problem_keywords: invalid keyword {k} (<=40 chars, needs Hangul)")),
+                match k.as_str().map(|s| (s, problem_fault(s, !english))) {
+                    Some((s, None)) => guard_text("problem_keywords", s, &mut errs),
+                    Some((_, Some(fault))) => errs.push(format!("problem_keywords: invalid keyword {k} ({fault})")),
+                    None => errs.push(format!("problem_keywords: invalid keyword {k} (not a string)")),
                 }
             }
         }
         _ => errs.push("problem_keywords: need an array of 2..5 items".to_string()),
+    }
+    if english {
+        let one_language = "has Hangul but no problem phrase does; write the problem phrases in Korean, or this text in English";
+        if card.get("summary_3l").and_then(Value::as_array).is_some_and(|s3| s3.iter().any(has_hangul)) {
+            errs.push(format!("summary_3l: {one_language}"));
+        }
+        if card.get("limits").is_some_and(has_hangul) {
+            errs.push(format!("limits: {one_language}"));
+        }
     }
 
     match card.get("summary_3l").and_then(Value::as_array) {

@@ -46,7 +46,7 @@ docker compose up -d --wait   # Redis가 준비되면 돌아옵니다
 
 ```bash
 cargo install --locked --git https://github.com/ai-dev-methodologies/knowledge-scout --tag v0.4.0 ks-cli
-# 또는 클론한 저장소에서(main은 긴 요약도 검색합니다. 0.4.0에는 없습니다)
+# 또는 클론한 저장소에서(main은 긴 요약도 검색하고 영어 카드도 받습니다. 0.4.0에는 없습니다)
 cargo install --locked --path crates/ks-cli
 ```
 
@@ -62,7 +62,7 @@ cargo install --locked --path crates/ks-cli
 └── vocab/terms.yaml         # 어휘 사전 (terms.yml, terms.json도 가능)
 ```
 
-`examples/sample-data`가 이 구조이므로 두 파일의 형식을 여기서 볼 수 있습니다. 내 카드는 `/ks:add`(4단계)로 만듭니다. 카드는 지금은 한국어로만 씁니다. `problems`의 항목마다 한글이 있어야 `ks card validate`를 통과합니다.
+`examples/sample-data`가 이 구조이므로 두 파일의 형식을 여기서 볼 수 있습니다. 내 카드는 `/ks:add`(4단계)로 만듭니다. 카드는 검색할 때 쓰는 언어에 맞춰 한국어나 영어로 씁니다. 릴리스 0.4.0은 한국어 카드만 받으므로, 영어 카드에는 `main`에서 빌드한 `ks`가 필요합니다(2단계). 한국어 카드는 `problems`의 항목마다 한글이 있어야 하고 40자까지입니다. 영어 카드는 항목마다 라틴 문자가 있어야 하고 80자까지이며, `problems`와 요약과 한계에 한글이 없어야 합니다. 그렇지 않으면 `ks card validate`가 카드를 거부합니다. 샘플 카드는 한국어입니다.
 
 색인을 다시 만들면 그 Redis에 있던 색인이 바뀝니다. 다른 색인이 없는 Redis를 쓰세요.
 

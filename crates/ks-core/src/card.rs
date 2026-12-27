@@ -1,5 +1,6 @@
-//! Card model and its Markdown file format (YAML frontmatter + `## 요약` / `## 한계`).
+//! Card model and its Markdown file format (YAML frontmatter + `## 요약` / `## 한계`, or `## Summary` / `## Limits`).
 use crate::normalize::{js_trim, normalize_url};
+use crate::validate::is_hangul;
 use crate::{vocab::Vocab, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -83,8 +84,9 @@ pub fn card_id(card_key: &str) -> String {
 }
 
 const SCHEMA: &str = "card-v1";
-const H_SUMMARY: &str = "## 요약";
-const H_LIMITS: &str = "## 한계";
+/// The two section headings (summary, limits) per card language. A file uses the pair of its first heading.
+const KOREAN: [&str; 2] = ["## 요약", "## 한계"];
+const ENGLISH: [&str; 2] = ["## Summary", "## Limits"];
 
 impl Card {
     pub fn new(card_key: &str) -> Card {
@@ -118,14 +120,17 @@ impl Card {
         }
     }
 
-    /// YAML frontmatter, then `## 요약` (one `- ` bullet per line) and `## 한계` (free text to end of file).
+    /// YAML frontmatter, then the summary section (one `- ` bullet per line) and the limits section (free text to end of
+    /// file). The headings are English when `problems` has entries and none holds Hangul, else Korean.
     pub fn render(&self) -> String {
         let yaml = serde_yaml::to_string(self).expect("card frontmatter serializes");
-        let mut md = format!("---\n{yaml}---\n\n{H_SUMMARY}\n\n");
+        let english = !self.problems.is_empty() && !self.problems.iter().any(|p| p.chars().any(is_hangul));
+        let [summary, limits] = if english { ENGLISH } else { KOREAN };
+        let mut md = format!("---\n{yaml}---\n\n{summary}\n\n");
         for l in &self.summary {
             md.push_str(&format!("- {l}\n"));
         }
-        md.push_str(&format!("\n{H_LIMITS}\n\n{}\n", self.limits));
+        md.push_str(&format!("\n{limits}\n\n{}\n", self.limits));
         md
     }
 
@@ -153,10 +158,16 @@ impl Card {
             Limits,
         }
         let (mut sec, mut seen_summary, mut seen_limits) = (Sec::Head, false, false);
+        let mut headings: Option<[&str; 2]> = None;
         let mut limits: Vec<&str> = vec![];
         for line in rest[body_start..].lines() {
-            if line == H_SUMMARY || line == H_LIMITS {
-                let (flag, next) = if line == H_SUMMARY { (&mut seen_summary, Sec::Summary) } else { (&mut seen_limits, Sec::Limits) };
+            // inside the limits, a heading of the other language is text: the limits end with the file
+            let heading = [KOREAN, ENGLISH].into_iter().find(|p| p.contains(&line)).filter(|p| sec != Sec::Limits || headings == Some(*p));
+            if let Some(pair) = heading {
+                if *headings.get_or_insert(pair) != pair {
+                    return Err(Error::msg(format!("card: section headings in two languages; use {} and {}, or {} and {}", KOREAN[0], KOREAN[1], ENGLISH[0], ENGLISH[1])));
+                }
+                let (flag, next) = if line == pair[0] { (&mut seen_summary, Sec::Summary) } else { (&mut seen_limits, Sec::Limits) };
                 if *flag {
                     return Err(Error::msg(format!("card: duplicate section {line:?}")));
                 }
@@ -169,7 +180,7 @@ impl Card {
                 _ if line.trim().is_empty() => {}
                 Sec::Summary => match line.strip_prefix("- ").or(if line == "-" { Some("") } else { None }) {
                     Some(item) => card.summary.push(item.to_string()),
-                    None => return Err(Error::msg(format!("card: unexpected line in {H_SUMMARY}: {line:?}"))),
+                    None => return Err(Error::msg(format!("card: unexpected line in {}: {line:?}", headings.unwrap_or(KOREAN)[0]))),
                 },
                 Sec::Head => return Err(Error::msg(format!("card: text before the first section: {line:?}"))),
             }

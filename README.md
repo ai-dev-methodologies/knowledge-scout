@@ -95,7 +95,7 @@ If card A says "assumes a single server", you see that sentence as written and d
 | Card search | release 0.1.0 |
 | `ks discover`, `ks collect` and the quality check `ks eval` | release 0.4.0 |
 | Remote MCP with issued keys, through an SSH tunnel | release 0.2.0 |
-| Search over long summaries, topic policy, `--keep-warm`, the questions of `ks discover init` | `main` only |
+| Search over long summaries, topic policy, `--keep-warm`, the questions of `ks discover init`, English cards | `main` only |
 
 The latest release is 0.4.0 ([CHANGELOG.md](CHANGELOG.md)). I run `ks` on macOS and the search server on Linux. Windows is not supported. The engine in this repository is public. My cards and source articles are not.
 
@@ -134,7 +134,7 @@ bash scripts/quickstart.sh
 
 The script builds `ks`, starts a Redis of its own with a new password, indexes the public sample cards (written in Korean), shows three cards for one question and runs `ks eval`. `bash scripts/quickstart.sh --down` stops that Redis. Next ([docs/INSTALL.md](docs/INSTALL.md) has the details):
 1. **Connect the Claude Code plugin** ([setup](docs/INSTALL.md)).
-2. **Add your own cards.** `/ks:add <URL or file>` turns one article into a card in your private data directory ([file format](ARCHITECTURE.md#2-data-one-card--one-md-file)). **Cards are in Korean for now**: `ks card validate` refuses a card when an entry of `problems` has no Korean text. Rebuild the index, then run `/ks:search <your task>`. Long summaries go in `<data>/long/`, and meaning search needs `KS_EMBED_URL` ([how](ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)).
+2. **Add your own cards.** `/ks:add <URL or file>` turns one article into a card in your private data directory ([file format](ARCHITECTURE.md#2-data-one-card--one-md-file)). **A card is in Korean or English** (English on `main`). Write it in the language you search in: word search does not cross languages, and outside the vocabulary it does no English stemming (`caches` misses `cache`) and has no stop-word list. Search quality on English cards has not been measured. Rebuild the index, then run `/ks:search <your task>`. Long summaries go in `<data>/long/`, and meaning search needs `KS_EMBED_URL` ([how](ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)).
 3. **Collect new articles** with `ks discover` and `ks collect` ([docs/collect.md](docs/collect.md)).
 
 <!-- s:remote -->

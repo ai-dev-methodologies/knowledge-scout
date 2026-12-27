@@ -95,7 +95,7 @@ A 카드에 "단일 서버를 전제한다"는 한계가 적혀 있으면 그 �
 | 카드 검색 | 릴리스 0.1.0 |
 | `ks discover`, `ks collect`, 품질 확인(`ks eval`) | 릴리스 0.4.0 |
 | 발급한 키로 쓰는 원격 MCP(SSH 터널로 접속) | 릴리스 0.2.0 |
-| 긴 요약 검색, 주제 정책, `--keep-warm`, `ks discover init`의 설정 질문 | `main`에만 있음 |
+| 긴 요약 검색, 주제 정책, `--keep-warm`, `ks discover init`의 설정 질문, 영어 카드 | `main`에만 있음 |
 
 최신 릴리스는 0.4.0입니다([CHANGELOG.md](CHANGELOG.md), 영문). 저는 `ks`를 macOS에서 쓰고 검색 서버는 Linux에서 돌립니다. Windows는 지원하지 않습니다. 엔진인 이 저장소는 공개합니다. 제 카드와 원문은 공개하지 않습니다.
 
@@ -134,7 +134,7 @@ bash scripts/quickstart.sh
 
 스크립트가 `ks`를 빌드하고 새 비밀번호로 전용 Redis를 띄웁니다. 이어서 공개 샘플 카드를 색인합니다. 질문 하나에 카드 세 장을 보여 주고 `ks eval`로 채점합니다. 그 Redis는 `bash scripts/quickstart.sh --down`으로 멈춥니다. 다음 순서는 이렇습니다(자세한 것은 [docs/ko/INSTALL.md](docs/ko/INSTALL.md)).
 1. **Claude Code 플러그인 연결하기**([설정](docs/ko/INSTALL.md)).
-2. **내 카드 넣기.** `/ks:add <URL 또는 파일>`이 글 한 편을 비공개 데이터 디렉터리의 카드로 만듭니다([파일 형식](ARCHITECTURE.md#2-data-one-card--one-md-file), 영문). **카드는 지금은 한국어로만 씁니다.** `problems`의 항목마다 한글이 없으면 `ks card validate`가 거부합니다. 색인을 다시 만든 뒤 `/ks:search <내 업무>`를 실행합니다. 긴 요약은 `<data>/long/`에 두고, 의미 검색에는 `KS_EMBED_URL`이 필요합니다([방법](ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10), 영문).
+2. **내 카드 넣기.** `/ks:add <URL 또는 파일>`이 글 한 편을 비공개 데이터 디렉터리의 카드로 만듭니다([파일 형식](ARCHITECTURE.md#2-data-one-card--one-md-file), 영문). **카드는 한국어나 영어로 씁니다**(영어는 `main`에서). 검색할 때 쓰는 언어로 쓰세요. 단어 검색은 언어를 건너지 못하고, 어휘 사전에 없는 영어 단어는 어형 변화를 처리하지 않습니다(`caches`로는 `cache`를 찾지 못합니다). 불용어 목록도 없습니다. 영어 카드의 검색 품질은 아직 재지 않았습니다. 색인을 다시 만든 뒤 `/ks:search <내 업무>`를 실행합니다. 긴 요약은 `<data>/long/`에 두고, 의미 검색에는 `KS_EMBED_URL`이 필요합니다([방법](ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10), 영문).
 3. **새 글 모으기.** `ks discover`와 `ks collect`를 씁니다([docs/collect.md](docs/collect.md), 영문).
 
 <!-- s:remote -->

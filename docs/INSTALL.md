@@ -46,7 +46,7 @@ The plugin does not bundle the `ks` executable, so install it first.
 
 ```bash
 cargo install --locked --git https://github.com/ai-dev-methodologies/knowledge-scout --tag v0.4.0 ks-cli
-# or, from a cloned repository (main also searches long summaries, which 0.4.0 does not)
+# or, from a cloned repository (main also searches long summaries and takes English cards, which 0.4.0 does not)
 cargo install --locked --path crates/ks-cli
 ```
 
@@ -62,7 +62,7 @@ Cards and the vocabulary file live in a private directory (`<data>`) outside thi
 └── vocab/terms.yaml         # vocabulary (terms.yml and terms.json also work)
 ```
 
-`examples/sample-data` is laid out this way and shows both file formats. To add cards of your own, use `/ks:add` (step 4). Cards are written in Korean for now: every item under `problems` must contain Hangul, or `ks card validate` rejects the card.
+`examples/sample-data` is laid out this way and shows both file formats. To add cards of your own, use `/ks:add` (step 4). A card is written in Korean or English, in the language you search in; release 0.4.0 takes Korean only, so English cards need `ks` from `main` (step 2). In a Korean card every item under `problems` contains Hangul and has at most 40 characters. In an English card every item contains Latin letters and has at most 80, and `problems`, summary and limits have no Hangul. Otherwise `ks card validate` rejects the card. The sample cards are Korean.
 
 A rebuild replaces the index that the Redis already holds, so use a Redis that holds no other index.
 

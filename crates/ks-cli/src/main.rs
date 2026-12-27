@@ -257,7 +257,7 @@ struct DumpArgs {
 enum CardCmd {
     /// Convert kit topic .jsonl files (L1 cards only) into <out>/<topic>/<id>.md; cards that break a validation rule are reported and not written
     Import(ImportArgs),
-    /// Validate every card under <data>/cards
+    /// Validate every card under <data>/cards (a card is in Korean or English)
     Validate(ValidateArgs),
     /// Print the card_key and card id a source gets, as JSON {"card_key", "id"}
     Id(IdArgs),
