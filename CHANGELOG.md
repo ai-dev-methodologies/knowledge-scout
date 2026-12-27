@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Added
 
+- `bash scripts/quickstart.sh` tries the public sample cards with one command: it builds `ks` inside the clone, starts a Redis of its own (`ks-quickstart-redis`, its own port, data and password), indexes the samples, searches once and runs `ks eval`; `--down` stops that container and deletes nothing. [docs/INSTALL.md](docs/INSTALL.md) and its Korean mirror open with it.
 - `ks discover init`, run at a terminal, asks for the time and intake policy instead of leaving one set of defaults: the topics, each topic's currency limit and collection window, the acceptance threshold, a half-life derived from the highest score a new source can have, so that a fully relevant dated article can be accepted up to the window's edge, and automatic tag expansion (proposed off). It writes them into `discovery.yaml`, `topics.yaml` and a topic policy `topic-policy.json`, never over an existing file: a `discovery.yaml` that is there sets the threshold, and a directory with either of the other two is refused. `--answers <file>` takes the same answers from YAML.
 - `ks discover stats` lists under `window_notes` each topic whose `max_age_days` cannot be reached with its half-life, the threshold in effect and, without a card index, the fixed novelty of 0.9. That includes a topic left at the defaults (365 days, half-life 90, threshold 0.55).
 - [docs/collection-policy.md](docs/collection-policy.md) and its Korean mirror: how to choose a collection window and a currency limit per topic, how to keep the intake small and when to move to scheduled collection, with one deployment's measurements. It says which rules are `ks` settings and which are applied outside the engine.
@@ -20,6 +21,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- The README (English and Korean) is reorganised around the path from a topic to an answer, three design choices and where the project is going. The table of borrowed principles moved to [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#where-the-idea-came-from).
 - `ks discover init` now stops and asks questions when both its input and its output are a terminal. **A script that calls it needs `--no-ask`**, which does what `init` did before (as JSON, exit 0), because a script started by hand, or under `docker run -it`, has a terminal too. Without a terminal, or with `CI` set, nothing changes.
 - Index schema version 3: **run `ks index rebuild` once after upgrading**; until then search and `ks_get` refuse the old index. A change under `long/` now makes the index stale, like a changed card.
 - `ks discover`: a new article is scored against every topic and filed under the one it matches best, instead of only under the topic of the channel that listed it. `selection.best_topic: false` in `discovery.yaml` restores the old behaviour. An installation with one topic keeps its topic.

@@ -61,6 +61,9 @@ jobs:
       - name: Test wrapper self-test
         run: bash scripts/ks-redis-test-test.sh
 
+      - name: Quickstart self-test
+        run: bash scripts/quickstart-test.sh
+
       # The wrapper serializes the Redis tests with flock (util-linux) and checks the server settings before and after.
       - name: Test
         env:

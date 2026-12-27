@@ -24,10 +24,10 @@ So the real question is not "RAG or not" but "what finds the candidates". The re
 
 ## Conditions where this approach works well
 
-- A few hundred to a few thousand cards, kept by one person or a small team. Rebuilding the index is fast and everything to fix is a file.
+- One person or a small team keeps the pool, from a few hundred cards to tens of thousands on one Redis (about 30,000 in one deployment). Everything to fix is a file. Ranking quality was last measured at 18,746 cards ([HOW-IT-WORKS](HOW-IT-WORKS.md#why-this-design)).
 - Queries contain technical names, which is what tags and exact matches do best.
 - You want to see why a card matched. The tool returns the matched terms and text, and the same input gives the same result.
-- You do not want a model, an API key, or a GPU on the server.
+- You want no GPU, paid API or language model on the server. Word search needs no model at all. Search by meaning over long summaries adds one local embedding model on the CPU.
 - The judging is done by the AI session you already use.
 
 ## Limits, with the conditions of the measurement
@@ -51,7 +51,7 @@ The thresholds are proposals, not measured conclusions. Fix them before you meas
 | You need to search articles that have no card, or a detail that is not on any card | Embeddings of raw text chunks (RAG in the narrow sense) |
 | Korean questions must find English articles directly | Multilingual embeddings. Text matching cannot cross languages, and the Redis search engine's stemming list has no Korean |
 | A search often fills all 40 candidate slots | BM25-style scoring is already used (0.4.0); next, rank by embedding distance |
-| About 20,000 cards, or hundreds of articles arriving per week | Re-check ranking and index freshness first |
+| About 20,000 cards, or hundreds of articles arriving per week | Re-check ranking and index freshness first. One deployment has passed this mark: new passages are now [embedded in the background](HOW-IT-WORKS.md#new-passages-without-stopping-the-search), and ranking has not been measured again at this size |
 | 1 million vectors or more, or tens of queries per second | An HNSW index in Redis; only then a dedicated vector database |
 
 In one line: "different words" confirmed by measurement points to embeddings, "not on the card" points to raw-text search, and "over a million items" points to a vector database. Also keep a log of real searches; without one none of these signs can be seen.

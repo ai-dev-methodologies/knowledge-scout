@@ -4,6 +4,10 @@
 
 글 한 편을 카드와 긴 요약으로 만들고, 질문이 오면 관련 대목을 찾아 AI 세션이 답하는 전체 흐름입니다. 각 단계에 지금 되는지, 누가 제공하는지를 함께 적습니다.
 
+## 글을 읽기 전: 찾고 가져오기
+
+먼저 글을 고르고 가져와야 합니다. `ks discover`가 정한 주제의 새 글에 점수를 매겨 채택한 글을 대기열에 넣고, 애매한 글은 물어봅니다. `ks collect`가 그 대기열을 가져옵니다. 공개 페이지는 내장 수집기가 받고, 그 밖의 사이트에는 직접 만든 연결 프로그램을 붙입니다. 아래 설명은 가져온 글에서 시작합니다. 얼마나 모을지는 [수집 정책](collection-policy.md)에, 두 명령은 [ARCHITECTURE](../../ARCHITECTURE.md#11-discovery)와 [collect](../collect.md)(둘 다 영문)에 있습니다.
+
 ## 전체 그림
 
 ```mermaid
@@ -84,6 +88,21 @@ flowchart TB
 
 **한계.** 질문이 57개로 적고, 질문을 모델이 만들었으며, 전체 카드보다 작은 묶음에서 쟀습니다. 긴 요약은 원문이 아니므로 요약에서 빠지거나 잘못 옮긴 내용은 검색으로도 찾을 수 없습니다. 중요한 결정에는 카드의 원문 주소를 열어 확인하세요.
 
+## 아이디어의 출처
+
+AI 에이전트가 맥락을 잃는 이야기를 읽다가 떠올린 생각입니다. 모델은 지금 컨텍스트 창에 있는 것만 보고 답합니다. 창 밖에 있는 것은 없는 것과 같습니다. 그 글들의 답은 맥락을 바깥 저장소에 두고 필요한 것만 불러오는 것이었습니다. 읽지 못한 글 더미도 모양이 같습니다. 여기서 원리 여섯 개를 가져와 하나씩 넣었습니다. 빌린 것은 코드가 아니라 아이디어입니다.
+
+| 원리 | 출처 | 이 시스템에서는 |
+|---|---|---|
+| 메모리는 빠른 공유 저장소로 꺼내 둔다 | [Redis as Agent Memory](https://medium.com/gitconnected/redis-as-agent-memory-building-stateful-ai-agents-with-redis-and-langchain-3dcd191a4fc2) | 카드는 세션 밖에 두고 Redis에 색인한다 |
+| Redis는 기억하는 층이지 생각하는 층이 아니다 | Redis 글 | 불러오기는 Redis가, 판정은 AI 세션이 한다 |
+| 보고서를 다 읽지 말고 짧은 목록을 읽는다 | [Ilyas Ibrahim 2부](https://medium.com/@ilyas.ibrahim/the-4-step-protocol-that-fixes-claude-codes-context-amnesia-c3937385561c) | 후보는 원문이 아니라 한 장짜리 카드다 |
+| 필요한 맥락만 골라 넣는다 | Ilyas 2부 | AI 세션은 후보를 40장까지만 본다 |
+| "끝냈다"는 말을 믿지 말고 결과를 확인한다 | Ilyas 2부 | 바꾸기 전과 후의 검색 품질을 잰다 |
+| 기준을 글로 적어 작업 흐름에 넣는다 | [Ilyas Ibrahim 3부](https://medium.com/@ilyas.ibrahim/how-to-build-production-grade-systems-with-claude-code-87f73dd311b9) | 카드 형식과 용어 사전을 고정한다 |
+
+같은 연재의 1부는 [컨텍스트 건망증을 겪은 기록](https://medium.com/@ilyas.ibrahim/how-i-made-claude-code-agents-coordinate-100-and-solved-context-amnesia-5938890ea825)입니다.
+
 ## 어디에서 도는가 (2026-12-23 결정)
 
 일은 모두 검색 서버가 합니다. 검색하는 사람은 AI 세션을 서버의 MCP 주소에 키로 연결하기만 합니다(지금은 SSH 터널을 거칩니다). 임베딩 모델을 돌리지 않고 색인이나 카드도 두지 않습니다.
@@ -123,3 +142,9 @@ flowchart TB
 ## TO-BE: 별도 벡터 데이터베이스
 
 지금 규모에서는 Redis 하나로 충분합니다. 다시 검토할 조건은 [SEARCH-AND-RAG](SEARCH-AND-RAG.md)의 "목표 구조"에 있습니다. 옮기더라도 바뀌는 것은 Redis 안의 사본뿐이고, 파일과 `id`와 MCP 도구는 그대로입니다.
+
+## 다음에 읽을 것
+
+- 무엇을 모을지 정할 때: [수집·최신 기준 정책](collection-policy.md)
+- 직접 돌려 볼 때: [INSTALL](INSTALL.md), 남에게 검색을 열어 주려면 [REMOTE-MCP](REMOTE-MCP.md)
+- 부품마다 어떻게 만들었는지 볼 때: [ARCHITECTURE](../../ARCHITECTURE.md)(영문)

@@ -2,6 +2,14 @@
 
 [README](../../README.ko.md) | [English](../OPERATIONS.md) | 한국어
 
+## 글 찾기, 가져오기, 긴 요약
+
+이 문서는 웹 조사와 카드 색인을 다룹니다. 아래 세 가지는 다른 문서에 있고, 뒤의 그림에도 그리지 않았습니다.
+
+- **글 찾기.** `ks discover`가 정한 주제의 새 글에 점수를 매기고 채택한 글을 대기열에 넣습니다([ARCHITECTURE 11절](../../ARCHITECTURE.md#11-discovery)(영문), [수집 정책](collection-policy.md)).
+- **가져오기.** `ks collect`가 `ks discover`의 대기열에 있는 글을 가져옵니다([collect](../collect.md), 영문). 읽는 파일은 발견 디렉터리의 `queue.jsonl`이고, 아래 `--queue` 파일과는 다릅니다.
+- **긴 요약.** 데이터 디렉터리에 `long/`이 있으면 `ks index rebuild`가 요약을 대목으로 색인하고, 검색이 카드 순위와 합칩니다. 뜻으로 찾으려면 `KS_EMBED_URL`도 필요합니다. v0.4.0보다 뒤에 들어갔습니다([HOW-IT-WORKS](HOW-IT-WORKS.md), [ARCHITECTURE 3절](../../ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)(영문)).
+
 ## 수집 큐
 
 `ks research search`에 `--queue <파일>`을 붙이면 결과 URL을 파일에 모읍니다. `ks research search --engine google-browser --query "<질의>" --queue <파일>`은 결과마다 JSON 한 줄(`v`, `card_key`, `url`, `title`, `engine`, `query`, `found_at`)을 덧붙입니다. 이미 파일에 있는 `card_key`는 다시 쓰지 않고, `--data <data>`를 함께 주면 이미 카드가 있는 페이지도 건너뜁니다. 파일이 들어갈 디렉터리는 미리 있어야 하며, 새 파일은 권한 `0600`으로 만듭니다. 엔진은 이 큐를 쓰기만 합니다. 이 저장소 밖에서 직접 돌리는 수집기가 큐를 읽어 본문을 가져옵니다. 큐는 덧붙이기 전용입니다. 수집기는 큐를 고치거나 비우지 말고, 처리한 항목은 자기 상태 파일에 따로 기록해야 합니다. 파일은 검색 전에 만들어지므로 검색 결과가 0건이어도 빈 파일이 남을 수 있고, `ks resume`으로 이어진 결과는 큐에 들어가지 않습니다. 줄 형식과 규칙은 [`ARCHITECTURE.md`](../../ARCHITECTURE.md)(영문) 9절에 있습니다.

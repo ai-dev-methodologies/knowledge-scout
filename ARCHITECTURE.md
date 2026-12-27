@@ -26,6 +26,7 @@ Describe a task and this tool finds **prioritized candidates** in the technical 
      ks card id | ks card import | ks card validate | ks index rebuild | ks record dump   (/ks:add decides the card id with ks card id)
      ks eval   (search quality against a golden file, section 10)
      ks discover init | plan | poll | review | decide | queue | stats   (what to collect next, section 11)
+     ks collect run | fetch | status   (fetch what discovery queued, section 12)
      planned: ks export --scope team
    collection adapters
      google-browser (default; Rust daemon + CDP client derived from agent-browser + gstack-style handoff/resume)
@@ -166,7 +167,7 @@ Going back to an older `ks` leaves the vectors (`<prefix>vec:*`, `<prefix>idx:ve
 
 **Lock expiry.** `<prefix>rebuild-lock` lives 15 minutes and is not renewed. A rebuild that outlives it can no longer change what another rebuild owns. It stages its meta under its own key `<prefix>meta-next:<tag>`. The switch renames that key only while the lock still holds the rebuild's token, and a failed rebuild removes only its own build. After the switch, the sweep reads the list of builds in the same Lua step that checks the token, and it deletes keys in batches, each in a Lua step that checks the token again. A rebuild that took the expired lock writes keys only after taking it, so it never loses one. What is left, and why it is accepted:
 
-- A rebuild that runs longer than 15 minutes fails at the switch and has to be run again; its work is lost but nothing that serves changes. A rebuild of about a thousand cards takes under a second, so renewal was not added.
+- A rebuild that runs longer than 15 minutes fails at the switch and has to be run again; its work is lost but nothing that serves changes. Embedding runs before the lock is taken, and a rebuild by words takes about a minute on the server described in [HOW-IT-WORKS](docs/HOW-IT-WORKS.md#new-passages-without-stopping-the-search), far under 15 minutes, so renewal was not added.
 - A sweep whose lock expires stops at the next batch and reports it (`cleanup_error`, then a "lock expired" error). The builds and documents it did not reach are removed by the next rebuild, as are the keys a rebuild leaves when it crashes.
 - The sweep drops the indexes it listed without checking the token again. It listed only builds registered while it held the lock, and none of them serves after its switch, so nothing another rebuild needs is dropped.
 

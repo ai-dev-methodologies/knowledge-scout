@@ -2,7 +2,7 @@
 
 [README](../../README.ko.md) | [English](../REMOTE-MCP.md)
 
-**상태: v0.2.0에 구현됐습니다.** 아래 명령과 옵션은 `ks key --help`, `ks mcp serve --help`와 일치합니다. `--http` 없이는 MCP 서버가 내 컴퓨터에서 stdio로만 동작합니다([설치](INSTALL.md) 참고).
+**상태: v0.2.0에 구현됐습니다.** 아래 명령과 옵션은 `ks key --help`, `ks mcp serve --help`와 일치합니다. `--http` 없이는 MCP 서버가 내 컴퓨터에서 stdio로만 동작합니다([설치](INSTALL.md) 참고). 공개 샘플을 담은 서버를 Docker로 띄워 보려면 [SHOWCASE](../SHOWCASE.md)(영문)를 보세요.
 
 ## 무엇인가
 
@@ -41,8 +41,8 @@ ks mcp serve --data <data> --http 127.0.0.1:8790 --min-role reader
   | --- | --- |
   | `candidates[].topic`, `candidates[].published_at` | 카드의 주제와 발행일(카드에 없으면 `null`) |
   | `candidates[].period.status` | `within`, `beyond`(그 주제의 최신 기간보다 오래됨), `unknown`(읽을 수 있는 발행일이 없음) |
-  | `candidates[].period.age_days`, `.current_days` | 나이(일, 모르면 `null`)와 그 주제의 카드가 최신인 일수 |
-  | `period_policy` | 정책의 `version`과 나이를 센 기준일 `as_of`(UTC) |
+  | `candidates[].period.age_days`, `.current_days` | 발행된 지 며칠이 지났는지(모르면 `null`)와 그 주제의 카드를 최신으로 보는 일수 |
+  | `period_policy` | 정책의 `version`과 지난 일수를 센 기준일 `as_of`(UTC) |
 
 - 요청마다 stderr에 한 줄을 남깁니다: 키 id, 역할, 도구, 지연, 결과 코드. 키 자체는 남기지 않습니다.
 

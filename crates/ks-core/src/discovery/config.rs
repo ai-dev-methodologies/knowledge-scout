@@ -662,8 +662,8 @@ providers: {}
   #     freshness: pw          # pd | pw | pm | py | YYYY-MM-DDtoYYYY-MM-DD
   #     count: 20
   #     timeout_secs: 20
-  # medium:
-  #   exec: [python3, medium_provider.py]
+  # my-provider:
+  #   exec: [python3, site_provider.py]
   #   cwd: ../my-provider
   #   kinds: [medium.tag, medium.search, medium.pub, medium.author]
   #   items_per_page: 10
@@ -724,9 +724,9 @@ scheduler:
 #   out: articles
 #   rate: {min_interval_secs: 5, jitter_secs: 3, per_hour: 60, per_day: 400}
 #   rules:
-#     - hosts: ["*.medium.com"]
+#     - hosts: ["*.example.com"]
 #       fetcher: exec
-#       exec: [python3, /path/to/medium_fetcher.py]
+#       exec: [python3, /path/to/site_fetcher.py]
 "#;
 
 /// The `topics.yaml` that `ks discover init` writes: one example topic to edit.
@@ -747,7 +747,7 @@ topics:
       - {id: episodic, keywords: [episodic memory]}
     # Opt in: enable a provider in discovery.yaml, then add a channel it serves, for example
     #   - {kind: brave.search, arg: '"agent memory"'}
-    #   - {kind: google.search, arg: '"agent memory" site:medium.com'}
+    #   - {kind: google.search, arg: '"agent memory" site:example.com'}
     channels: []
 "#;
 

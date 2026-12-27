@@ -46,9 +46,9 @@ collect:
     max_throttles: 3            # throttles in a row before the run stops using that host
     max_wait_secs: 120          # a longer wait stops that host for the run instead of sleeping
   rules:                        # first matching rule wins; no match = built-in http
-    - hosts: ["*.medium.com", "towardsdatascience.com"]   # `*.x.com` = x.com and its subdomains
+    - hosts: ["*.example.com", "docs.example.org"]        # `*.x.com` = x.com and its subdomains
       fetcher: exec             # or http
-      exec: [python3, /path/to/medium_fetcher.py]       # interpreter first, never a script run through its shebang
+      exec: [python3, /path/to/site_fetcher.py]         # interpreter first, never a script run through its shebang
       cwd: .                    # relative to D
       timeout_secs: 600
 ```
@@ -67,7 +67,7 @@ collect:
 
 **Politeness is the plugin's obligation.** ks does not put an exec plugin's requests through its limiter or robots.txt check (the plugin may need its own browser session and its own state). A plugin must keep the rules of [ARCHITECTURE.md](../ARCHITECTURE.md#12-collect) itself: one request at a time per host, every request through a persistent rate limiter, robots.txt respected for what it fetches, and exit 3 rather than waiting out a long limit.
 
-For hosts the built-in fetcher must not or cannot serve (for example Medium, which needs a signed-in browser), an external program fetches one URL per invocation. It runs through the same runner as discovery's external providers: its own process group, killed with all its children at `timeout_secs`, at most 16 MiB of stdout, no environment variable naming Redis.
+For hosts the built-in fetcher must not or cannot serve (for example a site that needs a signed-in browser), an external program fetches one URL per invocation. Which sites you collect from, and whether their terms and robots.txt allow it, is for you to check. It runs through the same runner as discovery's external providers: its own process group, killed with all its children at `timeout_secs`, at most 16 MiB of stdout, no environment variable naming Redis.
 
 stdin, one JSON line:
 
@@ -92,7 +92,7 @@ The plugin writes the article to `out_path` and prints one JSON line on stdout; 
 
 The run is done when the plugin process exits and its pipes are drained; a helper it started in another process group (a browser launched with `setsid`) that still holds stdout open does not delay the result. Helpers should still close or redirect their stdio.
 
-The plugin owns its own rate limiting (for example in its own state file); ks only guarantees one plugin call at a time per directory. A script is never run through its shebang: `exec` starts with an interpreter, e.g. `[python3, medium_fetcher.py]`.
+The plugin owns its own rate limiting (for example in its own state file); ks only guarantees one plugin call at a time per directory. A script is never run through its shebang: `exec` starts with an interpreter, e.g. `[python3, site_fetcher.py]`.
 
 ## Not in this version
 

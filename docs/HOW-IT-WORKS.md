@@ -4,6 +4,10 @@
 
 This page follows one article until it answers a question: a model writes a card and a long summary, the matching passages are found, and an AI session answers from them. For each step it says whether it works today and who provides it.
 
+## Before the article: finding and fetching it
+
+An article has to be chosen and fetched first. `ks discover` scores new articles on your topics and queues the accepted ones, asking you about the unclear ones. `ks collect` fetches the queue: public pages with its built-in fetcher, other sites with a connector program you attach. The page below starts from a fetched article. How much to take in is in the [collection policy](collection-policy.md), and the two commands are in [ARCHITECTURE](../ARCHITECTURE.md#11-discovery) and [collect](collect.md).
+
 ## The whole picture
 
 ```mermaid
@@ -84,6 +88,21 @@ The full answer was on the card for 4 to 5 of the 57 questions and in the long s
 
 **Limits.** 57 questions is a small set, a model wrote them, and the pool was smaller than the full one. A long summary is not the article: whatever the summary left out or got wrong cannot be found by searching it. Open the source URL on the card before an important decision.
 
+## Where the idea came from
+
+The idea came while reading about AI agents that lose their context. A model answers only from what is in its context window, and anything outside might as well not exist. The authors' answer was to keep context in an outside store and recall only what is relevant. A pile of unread articles has the same shape. Six principles came from those articles, and each one is built in. The ideas were borrowed, not code.
+
+| Principle | Source | What it became here |
+|---|---|---|
+| Move memory out into a fast, shared store | [Redis as Agent Memory](https://medium.com/gitconnected/redis-as-agent-memory-building-stateful-ai-agents-with-redis-and-langchain-3dcd191a4fc2) | Cards live outside any session, indexed in Redis |
+| Redis is the memory layer, not the intelligence layer | Redis article | Redis recalls. The AI session judges |
+| Read a compact registry, not every report | [Ilyas Ibrahim, part 2](https://medium.com/@ilyas.ibrahim/the-4-step-protocol-that-fixes-claude-codes-context-amnesia-c3937385561c) | Candidates are one-page cards, not full articles |
+| Inject only the context that matters | Ilyas, part 2 | The AI session sees up to 40 candidates |
+| Do not trust a claim of "done". Check the output | Ilyas, part 2 | Search quality is measured before and after a change |
+| Write the standards into the workflow | [Ilyas Ibrahim, part 3](https://medium.com/@ilyas.ibrahim/how-to-build-production-grade-systems-with-claude-code-87f73dd311b9) | A fixed card format and a controlled vocabulary |
+
+Part 1 of the same series is [context amnesia in practice](https://medium.com/@ilyas.ibrahim/how-i-made-claude-code-agents-coordinate-100-and-solved-context-amnesia-5938890ea825).
+
 ## Where it runs (decided 2026-12-23)
 
 The search server does all the work. A person who searches connects an AI session to its MCP address with a key (for now through an SSH tunnel), and runs no embedding model and keeps no index or cards.
@@ -123,3 +142,9 @@ The second embedding server keeps questions fast: one that is busy with passages
 ## TO-BE: a separate vector database
 
 One Redis is enough at the present size. The conditions for looking at this again are under "Target structure" in [SEARCH-AND-RAG](SEARCH-AND-RAG.md). Such a move would replace only the copies in Redis: the files, the ids and the MCP tools stay the same.
+
+## Read next
+
+- To decide what to take in: [collection and currency policy](collection-policy.md).
+- To run it yourself: [INSTALL](INSTALL.md), then [REMOTE-MCP](REMOTE-MCP.md) to let others search.
+- To see how each part is built: [ARCHITECTURE](../ARCHITECTURE.md).

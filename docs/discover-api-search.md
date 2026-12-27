@@ -44,7 +44,7 @@ What the client uses:
    ```
 
    A key file with any group or other permission, a symlink, or a file owned by another user is **refused**. ks opens the file once and checks the open file, which is the file it reads. The provider sends nothing and is reported `blocked` (`ks discover poll` exits 3) until you `chmod 600` it. The key is never printed, logged, or stored anywhere else.
-3. Add the provider to `discovery.yaml` and a channel of kind `brave.search` (the channel arg is the query, with the usual operators such as `site:medium.com`):
+3. Add the provider to `discovery.yaml` and a channel of kind `brave.search` (the channel arg is the query, with the usual operators such as `site:example.com`):
 
    ```yaml
    providers:

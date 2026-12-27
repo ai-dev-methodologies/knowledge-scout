@@ -2,6 +2,14 @@
 
 [README](../README.md) | English | [한국어](ko/OPERATIONS.md)
 
+## Finding, fetching and long summaries
+
+This page covers web research and the card index. Three other parts are described elsewhere, and the diagrams below do not draw them.
+
+- **Finding articles.** `ks discover` scores new articles on your topics and queues the accepted ones ([ARCHITECTURE section 11](../ARCHITECTURE.md#11-discovery), [collection policy](collection-policy.md)).
+- **Fetching them.** `ks collect` fetches what `ks discover` queued ([collect](collect.md)). It reads `queue.jsonl` in the discovery directory, which is a different file from the `--queue` file below.
+- **Long summaries.** When the data directory has `long/`, `ks index rebuild` indexes the summaries in passages and search merges them with the card ranking. Search by meaning also needs `KS_EMBED_URL`. This is newer than v0.4.0 ([HOW-IT-WORKS](HOW-IT-WORKS.md), [ARCHITECTURE section 3](../ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)).
+
 ## Collection queue
 
 Add `--queue <file>` to `ks research search` to save the URLs of the results: `ks research search --engine google-browser --query "<query>" --queue <file>` appends one JSON line per result (`v`, `card_key`, `url`, `title`, `engine`, `query`, `found_at`). A `card_key` already in the file is not written again, and with `--data <data>` a page that already has a card is skipped too. The file's directory must exist, and a new file is created with mode `0600`. The engine only writes this queue: a collector that you run outside this repository reads it and fetches the page bodies. The queue is append-only: the collector should not edit or empty it, but record what it has handled in its own state file. The file is created before the search, so it can exist (empty) even when a search finds nothing, and results that arrive later through `ks resume` are not queued. The line format and the rules are in [`ARCHITECTURE.md`](../ARCHITECTURE.md), section 9.

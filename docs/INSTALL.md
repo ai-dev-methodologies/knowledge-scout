@@ -6,13 +6,39 @@ Supported platforms: developed and used in practice on macOS. On Linux the full 
 
 This page is for the operator, who holds the cards. If someone gave you an address and a key to search their cards, you need none of it: see [REMOTE-MCP](REMOTE-MCP.md#user-connect-with-the-key).
 
-## 1. Redis
+## Try it right away
 
-The search index lives in Redis. Create a `.env` file at the repository root containing `KS_REDIS_PASSWORD=<password>` (to change the port, also set `KS_REDIS_PORT`; the default is 6379), then start Redis. `.env` is not committed to git, so the password never goes into the repository.
+With [Docker](https://docs.docker.com/get-docker/) (with Compose) running and [Rust](https://rustup.rs) installed:
 
 ```bash
-docker compose up -d
+git clone https://github.com/ai-dev-methodologies/knowledge-scout
+cd knowledge-scout
+bash scripts/quickstart.sh
 ```
+
+The script builds `ks` inside the repository, starts a Redis of its own with a new password, indexes the public sample cards (written in Korean), shows three cards for one question and scores the sample questions with `ks eval`. It does not touch `.env`, the `ks-redis` container of step 1 or an installed `ks`, and you can run it again.
+
+Its container, `ks-quickstart-redis`, listens on 127.0.0.1 (a port from 6399 to 6418) and keeps running until you stop it. Only the clone that started it can run or stop it through the script.
+
+```bash
+bash scripts/quickstart.sh --down   # stops that container and deletes nothing
+docker rm ks-quickstart-redis       # optional: removes the stopped container
+```
+
+The password and the Redis URL are in `.ks-data/quickstart/redis.env` (mode 0600), which is not committed to git.
+
+The steps below set up your own pool and do not depend on this trial. Run them at the root of the cloned repository. You need Docker with Compose and Rust, and for step 4 Claude Code (`jq` too, if you configure it from the shell).
+
+## 1. Redis
+
+The search index lives in Redis. Create a `.env` file at the repository root containing `KS_REDIS_PASSWORD=<password>` (to change the port, also set `KS_REDIS_PORT`; the default is 6379), then start Redis. `.env` is not committed to git, so the password never goes into the repository. The first line below writes one with a random password and leaves an existing `.env` as it is.
+
+```bash
+[ -e .env ] || ( umask 077; printf 'KS_REDIS_PASSWORD=%s\n' "$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" > .env )
+docker compose up -d --wait   # returns when Redis is ready
+```
+
+If you changed the port, use that number wherever `6379` appears below.
 
 ## 2. Install `ks`
 
@@ -24,7 +50,7 @@ cargo install --locked --git https://github.com/ai-dev-methodologies/knowledge-s
 cargo install --locked --path crates/ks-cli
 ```
 
-The installed executable is `ks`. Find its path with `command -v ks` (usually `~/.cargo/bin/ks`). You enter this path when you install the plugin.
+The installed executable is `ks`. Find its path with `command -v ks` (usually `~/.cargo/bin/ks`; if it prints nothing, add `~/.cargo/bin` to your `PATH`). You enter this path when you install the plugin.
 
 ## 3. Card data directory and index
 
@@ -36,6 +62,10 @@ Cards and the vocabulary file live in a private directory (`<data>`) outside thi
 └── vocab/terms.yaml         # vocabulary (terms.yml and terms.json also work)
 ```
 
+`examples/sample-data` is laid out this way and shows both file formats. To add cards of your own, use `/ks:add` (step 4). Cards are written in Korean for now: every item under `problems` must contain Hangul, or `ks card validate` rejects the card.
+
+A rebuild replaces the index that the Redis already holds, so use a Redis that holds no other index.
+
 ```bash
 ks card validate --data <data>      # validate card format
 ( set -a; . ./.env; set +a; ks index rebuild --data <data> )   # rebuild the Redis index
@@ -44,6 +74,28 @@ ks card validate --data <data>      # validate card format
 `.env` is loaded only inside a subshell, so the password does not remain in the environment of your interactive shell.
 
 You can also set `KS_REDIS_URL` directly (for example `redis://:<password>@127.0.0.1:6379`). When cards or the vocabulary change, the index must be rebuilt; until then, search stops with an error that points to the rebuild command.
+
+### Long summaries and meaning search (optional)
+
+Without this part, the search goes by the cards and their words only.
+
+A long summary is one more file per card, `<data>/long/<first 2 characters of the id>/<id>.md`: front matter (`schema: long-v1`, `id`, `source_sha256`), then Markdown. `source_sha256` must equal the card's `sha256`. `ks` does not write these files; your own tool does ([ARCHITECTURE, data](../ARCHITECTURE.md#2-data-one-card--one-md-file)). With a `long/` directory, a rebuild also indexes the summaries in passages, and the search finds them by words. This needs a build from `main`; 0.4.0 does not do it.
+
+To find passages by meaning as well, run a local bge-m3 embedding server and name it in `KS_EMBED_URL` (`http://127.0.0.1:<port>` or `unix:<absolute socket path>`; other addresses are refused). With llama.cpp:
+
+```bash
+llama-server -m <bge-m3 .gguf file> --embeddings -ub 2048 --host 127.0.0.1 --port 8080
+```
+
+Keep `-ub`: with llama-server's default of 512 tokens, a longer passage gets no vector. Then, in another terminal:
+
+```bash
+( set -a; . ./.env; set +a; KS_EMBED_URL=http://127.0.0.1:8080 ks index rebuild --data <data> )
+```
+
+The report counts `passages` and `with_vector`; under 80% with a vector, meaning search stays off. The vectors are kept in `<data>/.cache/`, so keep that directory out of version control.
+
+The search itself needs `KS_EMBED_URL` too, to embed the question. The plugin passes only `KS_REDIS_URL` to its server, so set `KS_EMBED_URL` in the environment you start Claude Code from. That path has not been checked with the plugin: `meaning_search` in a result says whether meaning was used, and `no-server` means the variable did not arrive. Details are in [ARCHITECTURE, search flow](../ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10).
 
 ## 4. Install the Claude Code plugin
 
@@ -76,6 +128,15 @@ Do not pass the Redis URL as a command argument such as `--config`; that would l
 | Redis URL | In the form `redis://:<password>@127.0.0.1:6379`. If the password contains characters such as `@`, `:`, `/`, or `%`, percent-encode them |
 
 The Redis URL contains the password, so it is stored in the OS credential store. The other two values are stored in the Claude Code settings.
+
+To try the plugin on the sample cards after [Try it right away](#try-it-right-away), the script has made all three values. From the repository root, this sets them; it replaces values that are already configured, so skip it if the plugin points at your own cards.
+
+```bash
+( set -a; . ./.ks-data/quickstart/redis.env; set +a
+  jq -cn --arg ks "$PWD/target/release/ks" --arg data "$PWD/examples/sample-data" \
+    '{ks_path: $ks, data_dir: $data, redis_url: env.KS_REDIS_URL}' \
+    | claude plugin configure ks@knowledge-scout --values-stdin )
+```
 
 Verify the connection: check that `plugin:ks:ks` is connected in the `/mcp` list in Claude Code. If you restrict MCP servers with `allowedMcpServers` in your settings, you must allow the ks server as well. Otherwise Claude Code blocks it: the server does not connect and its tools are missing (`claude -p` prints `Warning: MCP server blocked by enterprise policy: <name>` on stderr).
 

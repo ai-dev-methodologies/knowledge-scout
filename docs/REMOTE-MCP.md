@@ -1,8 +1,8 @@
 # Remote MCP (v0.2.0)
 
-[README](../README.md) | English
+[README](../README.md) | English | [한국어](ko/REMOTE-MCP.md)
 
-**Status: implemented in v0.2.0.** The commands and flags below match `ks key --help` and `ks mcp serve --help`. Without `--http`, the MCP server still runs over stdio on your own machine (see [INSTALL](INSTALL.md)).
+**Status: implemented in v0.2.0.** The commands and flags below match `ks key --help` and `ks mcp serve --help`. Without `--http`, the MCP server still runs over stdio on your own machine (see [INSTALL](INSTALL.md)). To try a server holding the public sample cards on Docker, see [SHOWCASE](SHOWCASE.md).
 
 ## What it is
 
