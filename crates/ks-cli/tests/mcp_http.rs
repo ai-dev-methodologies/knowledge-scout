@@ -2,6 +2,9 @@
 //! Spawns the real binary and talks HTTP/1.1 over a plain socket, so the tests control Host, Origin, Authorization and
 //! keep-alive exactly. Tests that need keys or the Redis backend run only when KS_TEST_REDIS_URL is set (testkit guard),
 //! each under its own key prefix that is purged afterwards.
+mod common;
+
+use common::{assert_periods, dated, write_card, Dated, BAD_POLICIES, POLICY};
 use ks_core::card::{Card, Scope};
 use ks_core::index::Index;
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
@@ -1099,4 +1102,130 @@ fn keep_warm_is_off_by_default_and_refuses_0() {
     let s = serve(&f.root, &["--no-auth", "--backend", "file"], &[]);
     std::thread::sleep(Duration::from_millis(500));
     assert!(!s.stderr().contains("keep-warm"), "{}", s.stderr());
+}
+
+// ---------------------------------------------------------------- the topic policy (`--topic-policy`)
+
+/// The fixture's three cards (published 2026-01-02 under a topic the policy does not name) and one card per verdict.
+/// All public, each with the `sha256` its long summary would name.
+fn dated_pool(f: &mut Fixture) -> Vec<Dated> {
+    for c in &mut f.cards {
+        c.sha256 = Some("1".repeat(64));
+    }
+    let base = f.cards[0].clone();
+    let mut all: Vec<Dated> = f.cards.iter().map(|c| (c.clone(), if age_of(c) > 365 { "beyond" } else { "within" }, 365)).collect();
+    for c in &f.cards {
+        f.add(c);
+    }
+    for d in dated(&base) {
+        write_card(&f.root, &d.0);
+        all.push(d);
+    }
+    all
+}
+
+fn age_of(c: &Card) -> i64 {
+    use ks_core::discovery::clock::{parse_ts, system_now, DAY};
+    (system_now() - parse_ts(c.published_at.as_deref().unwrap()).unwrap()) / DAY
+}
+
+fn policy_file(f: &Fixture) -> String {
+    let p = f.root.join("topic-policy.json");
+    fs::write(&p, POLICY).unwrap();
+    p.to_str().unwrap().to_string()
+}
+
+fn search_both(plain: &Server, marked: &Server, key: Option<&str>, terms: &[&str], query: &str) -> (Value, Value) {
+    (search(marked, key, terms, query), search(plain, key, terms, query))
+}
+
+#[test]
+fn readers_get_periods_after_the_public_filter() {
+    let mut f = Fixture::new("periodreader");
+    let cards = dated_pool(&mut f);
+    let policy = policy_file(&f);
+    {
+        let plain = serve(&f.root, &["--no-auth", "--backend", "file"], &[]);
+        let marked = serve(&f.root, &["--no-auth", "--backend", "file", "--topic-policy", &policy], &[]);
+        let (with, without) = search_both(&plain, &marked, None, &["redis", "ttl"], "");
+        assert_eq!(ids(&with).len(), cards.len(), "{with}");
+        assert_periods(&with, &without, &cards);
+    }
+    let Some(r) = Redis::get() else { return };
+    f.rebuild(&mut r.index());
+    let plain = serve(&f.root, &["--no-auth"], &r.env());
+    let marked = serve(&f.root, &["--no-auth", "--topic-policy", &policy], &r.env());
+    // a card that turns up after the start and is not for readers: it is filtered out before the periods are added
+    let mut hidden = cards[0].0.clone();
+    hidden.card_key = "https://source.example/hidden".into();
+    hidden.id = ks_core::card::card_id(&hidden.card_key);
+    hidden.scope = Scope::Private;
+    f.add(&hidden);
+    f.rebuild(&mut r.index());
+    let (with, without) = search_both(&plain, &marked, None, &["redis", "ttl"], "");
+    assert_eq!(ids(&with).len(), cards.len(), "{with}");
+    assert!(!ids(&with).contains(&hidden.id), "{with}");
+    assert_periods(&with, &without, &cards);
+}
+
+#[test]
+fn owners_and_admins_get_periods_after_the_passage_merge() {
+    let Some(r) = Redis::get() else { return };
+    let mut f = Fixture::new("periodowner");
+    let cards = dated_pool(&mut f);
+    let old = cards.iter().rfind(|d| d.1 == "beyond").unwrap().0.clone();
+    f.add_long(&old.id, &"1".repeat(64), "Owner-only zebra detail.");
+    let policy = policy_file(&f);
+    let o = ks(&["index", "rebuild", "--data", f.root.to_str().unwrap()], &r.env());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let keys: Vec<String> = ["owner", "admin", "reader"].iter().map(|k| r.issue(k, &f.root).1).collect();
+    let plain = serve(&f.root, &[], &r.env());
+    let marked = serve(&f.root, &["--topic-policy", &policy], &r.env());
+    for k in &keys[..2] {
+        // found by the passage alone
+        let (with, without) = search_both(&plain, &marked, Some(k), &[], "zebra");
+        assert_eq!(ids(&with), std::slice::from_ref(&old.id), "{with}");
+        assert_eq!(with["candidates"][0]["passage"], json!({"text": "Owner-only zebra detail.", "by": "words"}));
+        assert_eq!(with["candidates"][0]["period"]["status"], json!("beyond"));
+        assert_periods(&with, &without, &cards);
+        // cards and passages merged
+        let (with, without) = search_both(&plain, &marked, Some(k), &[], "redis ttl zebra");
+        assert_eq!(ids(&with).len(), cards.len(), "{with}");
+        assert_periods(&with, &without, &cards);
+    }
+    let (with, without) = search_both(&plain, &marked, Some(&keys[2]), &[], "redis ttl zebra");
+    assert!(with.get("meaning_search").is_none() && !with.to_string().contains("passage"), "{with}");
+    assert_periods(&with, &without, &cards);
+}
+
+#[test]
+fn http_instructions_mention_period_only_with_a_policy() {
+    let f = Fixture::new("periodwords");
+    let policy = policy_file(&f);
+    let instructions = |args: &[&str]| {
+        let s = serve(&f.root, args, &[]);
+        let init = s.conn().rpc(&s.host(), None, "initialize", init_params()).json();
+        init["result"]["instructions"].as_str().unwrap().to_string()
+    };
+    let plain = instructions(&["--no-auth", "--backend", "file"]);
+    let marked = instructions(&["--no-auth", "--backend", "file", "--topic-policy", &policy]);
+    assert!(!plain.contains("period"), "{plain}");
+    let added = marked.strip_prefix(&plain).unwrap_or_else(|| panic!("the clause goes after the instructions: {marked}"));
+    for word in ["`period`", "beyond", "unknown"] {
+        assert!(added.contains(word), "{added}");
+    }
+    no_forbidden_words("instructions", &marked);
+}
+
+#[test]
+fn a_bad_topic_policy_stops_the_http_server() {
+    let f = Fixture::new("periodbad");
+    for (what, text) in BAD_POLICIES {
+        let p = f.root.join(format!("{what}.json"));
+        if let Some(t) = text {
+            fs::write(&p, t).unwrap();
+        }
+        let e = refused(&f.root, &["--no-auth", "--backend", "file", "--topic-policy", p.to_str().unwrap()], &[]);
+        assert!(e.contains("topic policy") && e.contains(&p.display().to_string()), "{what}: {e}");
+    }
 }

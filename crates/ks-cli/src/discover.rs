@@ -21,8 +21,10 @@ use ks_core::index::{cards_fingerprint, Index};
 use ks_core::vocab::Vocab;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+mod setup;
 
 #[derive(Args)]
 pub struct DirArg {
@@ -73,8 +75,18 @@ pub enum QueueStateArg {
 
 #[derive(Subcommand)]
 pub enum DiscoverCmd {
-    /// Create the directory with a commented discovery.yaml and an example topics.yaml (existing files are kept)
-    Init(DirArg),
+    /// Create the directory with a commented discovery.yaml and an example topics.yaml (existing files are kept). At a terminal it
+    /// first asks for the collection window, currency limit, threshold and tag expansion, and writes a topic policy too
+    Init {
+        #[command(flatten)]
+        d: DirArg,
+        /// Ask nothing: write the templates
+        #[arg(long)]
+        no_ask: bool,
+        /// Take the answers from this YAML file instead of asking
+        #[arg(long, value_name = "FILE", conflicts_with = "no_ask")]
+        answers: Option<PathBuf>,
+    },
     /// Dry run: the channels the next poll would choose, with V_c and the day's page budget
     Plan(DirArg),
     /// One cycle: plan, poll the providers, select (auto-accept / auto-reject / review) and queue
@@ -120,7 +132,8 @@ pub enum DiscoverCmd {
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// Yield per 100 pages, review share, auto-accept precision and pages per poll
+    /// Yield per 100 pages, review share, auto-accept precision and pages per poll; and `window_notes` when a topic's
+    /// window is out of reach
     Stats(DirArg),
     /// Each provider's state: for API search providers whether the key is present (never its value), queries used today and the last status
     Providers(DirArg),
@@ -153,7 +166,7 @@ fn load_recovered(dir: &Dir, now: Ts, lock: Option<&Lock>) -> Result<State> {
 
 pub fn run(cmd: DiscoverCmd) -> Result<ExitCode> {
     match cmd {
-        DiscoverCmd::Init(d) => init(&d),
+        DiscoverCmd::Init { d, no_ask, answers } => init(&d, no_ask, answers.as_deref()),
         DiscoverCmd::Plan(d) => plan(&d),
         DiscoverCmd::Poll { d, max_channels } => poll(&d, max_channels),
         DiscoverCmd::Review { d, format } => review(&d, format),
@@ -161,25 +174,49 @@ pub fn run(cmd: DiscoverCmd) -> Result<ExitCode> {
         DiscoverCmd::Queue { d, state, limit } => queue(&d, state, limit),
         DiscoverCmd::Providers(d) => show_providers(&d),
         DiscoverCmd::Stats(d) => {
-            print_json(&stats(&load_recovered(&d.dir(), d.now()?, None)?));
+            let st = load_recovered(&d.dir(), d.now()?, None)?;
+            let mut v = stats(&st);
+            let notes = setup::window_notes(&d.dir(), &st);
+            if !notes.is_empty() {
+                v["window_notes"] = json!(notes);
+            }
+            print_json(&v);
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-fn init(d: &DirArg) -> Result<ExitCode> {
+/// Writes `text` to a file that does not exist yet; false: it does, and is left as it is.
+fn create_new(p: &Path, text: &str) -> Result<bool> {
     use std::io::Write;
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(p) {
+        Ok(mut f) => {
+            f.write_all(text.as_bytes()).with_context(|| format!("{}: cannot write", p.display()))?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("{}: cannot create", p.display())),
+    }
+}
+
+/// With answers (from a file, or a person at a terminal) the files hold them; else they are the templates.
+fn init(d: &DirArg, no_ask: bool, answers: Option<&Path>) -> Result<ExitCode> {
+    let chosen = match answers {
+        Some(f) => Some(setup::from_file(f, &d.dir)?),
+        None if no_ask => None,
+        None => setup::ask_at_terminal(&d.dir)?,
+    };
+    if let Some(chosen) = chosen {
+        setup::write(&d.dir, &chosen)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     std::fs::create_dir_all(&d.dir).with_context(|| format!("{}: cannot create", d.dir.display()))?;
     let (mut created, mut kept) = (vec![], vec![]);
     for (name, text) in [("discovery.yaml", DISCOVERY_TEMPLATE), ("topics.yaml", TOPICS_TEMPLATE)] {
-        let p = d.dir.join(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-            Ok(mut f) => {
-                f.write_all(text.as_bytes()).with_context(|| format!("{}: cannot write", p.display()))?;
-                created.push(name);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => kept.push(name),
-            Err(e) => return Err(e).with_context(|| format!("{}: cannot create", p.display())),
+        if create_new(&d.dir.join(name), text)? {
+            created.push(name);
+        } else {
+            kept.push(name);
         }
     }
     print_json(&json!({"dir": d.dir.display().to_string(), "created": created, "kept": kept}));

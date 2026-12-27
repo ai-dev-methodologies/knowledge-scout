@@ -31,13 +31,14 @@ If the task description is empty, ask what the user wants to do and stop.
    - Cite the evidence verbatim from the card's `problems` and `summary`.
    - Do not use `limits` as evidence for the judgment. Quote them as they are in the table.
    - Read the body with `ks_get` (input `id`, 16 hex digits) only when the candidate information alone cannot decide. Do not call it for every candidate.
+   - Then review currency, a separate axis from the tier: does what an A, B or C card states still hold? Give each of them `current`, `needs checking` or `outdated` with the reason, following "Currency review" in `judging.md`. It reads the candidate's `period` and `published_at`, and looks for claims tied to a date in `limits` too. A task about a past version or time is judged for that time. It never moves a card between tiers. If the response has no `period_policy`, the server has no topic policy: skip this review, and leave no card out because of its date.
    - When the user asks how to apply an A or B card, or asks for a detail (setting, number, step, cause), call `ks_get` for that card. The text after the card is the long summary of the article: answer from it and name the card `id`. If the detail is not there, say so.
 4. **Result table**. Write one line at the top: `Search scope: {scope.l1_cards} L1 cards · {n} candidates · terms: ... · terms not in vocabulary: {unknown_terms}`. If the response has `meaning_search` with `used` false, add ` · meaning search was off ({reason}), found by words only` to that line. If the field is not there, add nothing. If more than one server offers the tools, name the one you used. If A has 0 entries, write "No core (A)" on the next line. Order the table A, B, C, and within the same tier follow `rank` order.
 
-   | Tier | id | Title | Evidence (quote from the card) | Matched terms | Evidence type | limits |
-   | --- | --- | --- | --- | --- | --- | --- |
+   | Tier | id | Title | Evidence (quote from the card) | Matched terms | Evidence type | published / currency | limits |
+   | --- | --- | --- | --- | --- | --- | --- | --- |
 
-   `Matched terms` is `matched_terms` and `Evidence type` is `evidence_type`. Gather the excluded cards as ids only, on a single line. Below the table, add: "limits are not a basis for the judgment; they are conditions to check before applying."
+   `Matched terms` is `matched_terms` and `Evidence type` is `evidence_type`. `published / currency` is `published_at` (or `unknown`) with `period.status`, then the currency outcome and its reason. If the response has no `period_policy`, write "not reviewed: the server has no topic policy" in that column instead, with the `published_at` of a card you have already opened with `ks_get`. Gather the excluded cards as ids only, on a single line. Below the table, add: "limits are not a basis for the judgment; they are conditions to check before applying."
 5. **Record**. Only on the server the cards came from. A remote server has no `ks_record`: when the user reports an outcome for its cards, say that recording is not available there, and do not record them on another server. Otherwise, when the user reports how a card worked out when applied, store it with `ks_record`, but first show what will be recorded and call it only after the user agrees.
    - What to show: `task`, `card`, `verdict`, `reason`, `outcome`.
    - `task`: an identifying string summarizing the task in one line (at most 2048 bytes). Do not put secrets or internal information in it.

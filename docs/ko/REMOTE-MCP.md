@@ -35,6 +35,15 @@ ks mcp serve --data <data> --http 127.0.0.1:8790 --min-role reader
 - Host 검사: loopback 이름(`localhost`, `127.0.0.1`, `::1`)은 항상 허용하므로 SSH 터널은 추가 설정 없이 됩니다. 다른 이름으로 열려면 `--allowed-host <이름>[,<이름>...]`으로 적습니다(반복 가능, 포트는 붙이지 않습니다). 빈 값은 무시합니다.
 - `Origin` 헤더가 있는 요청은 `--allowed-origin`에 적지 않으면 거부합니다. 명령줄 클라이언트는 이 헤더를 보내지 않습니다.
 - `--keep-warm <분>`(기본은 꺼짐, 1 이상)은 호스트가 쉬는 메모리를 거두어 가서 한동안 쉰 뒤 첫 검색이 느려지는 가상 서버에 씁니다([이유](HOW-IT-WORKS.md#어디에서-도는가-2026-12-23-결정)). 시작할 때 한 번, 그 뒤로는 한 차례가 끝나고 그만큼 지날 때마다 서버가 검색이 쓰는 것을 읽습니다. 임베딩을 한 번 호출하고(`KS_EMBED_URL`이 있을 때), 검색 때마다 하듯 `cards/`와 `long/`의 파일을 검사하고, 용어 사전(`terms`)을 훑고, Redis 색인을 읽습니다. 색인에서는 카드, 카드 단어 색인(`pairs`: 카드에 나오는 이웃한 두 글자마다 짧은 질의 하나), 대목의 단어·표·벡터를 읽습니다. `ks` 프로세스가 자기 메모리에 둔 대목 표와 긴 요약의 본문은 읽지 않습니다. 별도 연결을 쓰고 읽기만 합니다. 차례마다 로그 한 줄을 남깁니다: `ks mcp keep-warm embedding=ok files=<n> terms=<n> cards=<n> pairs=<n> words=<n> passages=<n> vectors=<n> ms=<n>`. 실패한 부분은 그 줄에 적고(`embedding=failed (...)`, `files=failed (...)`, `redis=failed (...)`) 서버는 계속 돕니다.
+- `--topic-policy <파일>`(기본은 꺼짐)은 주제마다 카드가 며칠 동안 최신인지를 적은 파일입니다([형식](../../ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)). 파일을 읽지 못하면 서버가 시작하지 않고, 시작할 때 한 번만 읽습니다. 이 옵션을 주면 역할에 관계없이 모든 `ks_search` 결과에 아래 필드가 붙습니다. 결과의 순서는 옵션이 없을 때와 같습니다.
+
+  | 필드 | 뜻 |
+  | --- | --- |
+  | `candidates[].topic`, `candidates[].published_at` | 카드의 주제와 발행일(카드에 없으면 `null`) |
+  | `candidates[].period.status` | `within`, `beyond`(그 주제의 최신 기간보다 오래됨), `unknown`(읽을 수 있는 발행일이 없음) |
+  | `candidates[].period.age_days`, `.current_days` | 나이(일, 모르면 `null`)와 그 주제의 카드가 최신인 일수 |
+  | `period_policy` | 정책의 `version`과 나이를 센 기준일 `as_of`(UTC) |
+
 - 요청마다 stderr에 한 줄을 남깁니다: 키 id, 역할, 도구, 지연, 결과 코드. 키 자체는 남기지 않습니다.
 
 ## 사용자: 키로 연결한다

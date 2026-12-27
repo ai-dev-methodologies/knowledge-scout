@@ -85,6 +85,20 @@ Redis URL은 비밀번호를 포함하므로 OS 자격 증명 저장소에 저�
 - `/ks:research <주제>`: Google 웹 조사로 자료 후보를 모읍니다. 직접 호출할 때만 실행됩니다.
 - `/ks:add <URL, 파일 경로, 또는 글>`: 글 한 편을 카드 1장으로 만듭니다. 카드 키와 id는 `ks card id`로 정하고, 초안을 보여 주고 동의를 받은 뒤 저장하고 `ks card validate`로 검증합니다. 신뢰할 수 없는 출처를 처리하므로 이 스킬은 어떤 도구도 미리 허용하지 않습니다(실제로 확인 창이 뜨는지는 Claude Code 권한 설정에 따릅니다). 색인 재생성은 Redis 비밀번호가 필요하므로 3단계의 명령을 직접 실행합니다.
 
+## 발견 단계 (선택)
+
+수집할 글을 `ks discover`로 고르려면 터미널에서 `ks discover init --dir <디렉터리>`를 실행하고 질문에 답합니다. 내 카드 모음의 시점·수집량 정책을 정하는 질문이며, 제안하는 값은 모두 바꿀 수 있는 출발점입니다. 답은 `<디렉터리>`의 `discovery.yaml`, `topics.yaml`, `topic-policy.json`에 적고, 이미 있는 파일은 덮어쓰지 않습니다. `discovery.yaml`이 있으면 거기 적힌 채택 기준을 따르고, 나머지 둘 중 하나라도 이미 있는 디렉터리에서는 실행을 거부합니다. 질문은 v0.4.0보다 새 빌드에 있습니다. 각 선택의 뜻은 [수집·최신 기준 정책](collection-policy.md)에 있습니다.
+
+`--no-ask`를 주면 묻지 않고 템플릿을 씁니다. 스크립트에는 이 옵션을 넣으세요. 터미널에서 직접 실행한 스크립트 안에서도 `init`은 질문하기 때문입니다. CI 작업(`CI`가 설정된 환경)에서는 묻지 않습니다. 스크립트에 내 정책을 주려면 `--answers <파일>`로 같은 답을 YAML에서 읽습니다. 꼭 적어야 하는 것은 `id`와 `title`뿐이고, 생략한 값은 Enter를 눌렀을 때의 값이 됩니다.
+
+```yaml
+topics:
+  - {id: warehouse-logistics, title: Warehouse logistics, pace: durable, history: new}   # pace: fast | between | durable
+    # history: new | continuous. 숫자를 직접 정할 때: current_days, window_days, half_life_days
+threshold: 0.55
+expand_max_per_topic: 0
+```
+
 ## Google 로그인
 
 웹 조사(`/ks:research`)에는 로그인된 Google 프로필이 필요합니다. 터미널에서 사람이 직접 `ks auth google`을 실행해 로그인합니다. 표준 입력이 터미널이 아니면 거부하므로 에이전트나 MCP가 일반 명령으로 실행하면 막힙니다. 의사 터미널(pty)을 붙여 실행하는 프로그램까지 막지는 못하니, 로그인 창은 직접 실행한 것만 허용하세요.

@@ -85,6 +85,20 @@ Verify the connection: check that `plugin:ks:ks` is connected in the `/mcp` list
 - `/ks:research <topic>`: collects source candidates through Google web research. It runs only when you invoke it directly.
 - `/ks:add <URL, file path, or text>`: turns one article into one card. The card key and id are determined with `ks card id`; the skill shows a draft, saves it after you agree, and verifies it with `ks card validate`. Because it handles untrusted sources, this skill pre-allows no tools (whether a confirmation prompt actually appears depends on your Claude Code permission settings). Rebuilding the index requires the Redis password, so run the step 3 command yourself.
 
+## Discovery (optional)
+
+To let `ks discover` choose what to collect, run `ks discover init --dir <dir>` in a terminal and answer the questions. They set the time and intake policy of your own pool, and each proposal is a starting value you can change. The answers go into `discovery.yaml`, `topics.yaml` and `topic-policy.json` in `<dir>`, and an existing file is never overwritten: a `discovery.yaml` that is there sets the threshold, and a directory that already has one of the other two is refused. The questions need a build newer than v0.4.0. [collection-policy](collection-policy.md) explains each choice.
+
+`--no-ask` writes the templates without asking. Use it in scripts: `init` also asks when a script is started by hand at a terminal. In a CI job (`CI` is set) it never asks. To give a script your own policy, `--answers <file>` takes the same answers from YAML. Only `id` and `title` are required, and what is left out is what Enter would give.
+
+```yaml
+topics:
+  - {id: warehouse-logistics, title: Warehouse logistics, pace: durable, history: new}   # pace: fast | between | durable
+    # history: new | continuous. Your own numbers: current_days, window_days, half_life_days
+threshold: 0.55
+expand_max_per_topic: 0
+```
+
 ## Google login
 
 Web research (`/ks:research`) requires a logged-in Google profile. A person logs in by running `ks auth google` directly in a terminal. It refuses to run when standard input is not a terminal, so an agent or MCP running it as an ordinary command is blocked. It cannot stop a program that runs it with a pseudo-terminal (pty) attached, so only allow the login window for commands you ran yourself.

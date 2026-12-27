@@ -119,6 +119,9 @@ A site lets you load only so many pages a day, and my time to review is scarcer 
 
 `ks collect` then fetches the accepted articles over HTTPS. It obeys robots.txt, keeps a rate limit per host, and refuses private addresses. Writing the card and the long summary happens outside `ks`, through an API or a Claude Code subagent, and `ks card import` checks the cards on the way in. More in [docs/collect.md](docs/collect.md) and [ARCHITECTURE.md](ARCHITECTURE.md#11-discovery).
 
+### How much to collect, and how long it stays current
+Each topic gets two numbers: the oldest article discovery takes in (`max_age_days`) and the age past which search marks a card for checking (`--topic-policy`, not in a release yet). The score limits age too, so set the window together with the half-life and the threshold. Do not accept the review band in bulk. The [collection and currency policy](docs/collection-policy.md) says how to choose, and which rules `ks` does not enforce.
+
 <!-- s:remote -->
 ## Remote MCP (v0.2.0)
 With a key you issue, someone else can search your cards from their own Claude Code ([docs/REMOTE-MCP.md](docs/REMOTE-MCP.md)).
@@ -151,7 +154,7 @@ The defaults are 3 to 8 seconds between queries, 20 an hour and 100 a day per pr
 <!-- s:docs -->
 ## Documentation and license
 - **Set up and run:** [INSTALL](docs/INSTALL.md), [OPERATIONS](docs/OPERATIONS.md), [REMOTE-MCP](docs/REMOTE-MCP.md), [SECURITY](SECURITY.md)
-- **Understand the design:** [HOW-IT-WORKS](docs/HOW-IT-WORKS.md), [ARCHITECTURE](ARCHITECTURE.md), [SEARCH-AND-RAG](docs/SEARCH-AND-RAG.md)
+- **Understand the design:** [HOW-IT-WORKS](docs/HOW-IT-WORKS.md), [ARCHITECTURE](ARCHITECTURE.md), [SEARCH-AND-RAG](docs/SEARCH-AND-RAG.md), [collection policy](docs/collection-policy.md)
 - **Measure and tune:** [eval](docs/eval.md), [FUSION](docs/FUSION.md)
 
 Licensed under Apache-2.0 ([LICENSE](LICENSE)). The origin of the borrowed code is recorded in [NOTICE](NOTICE).

@@ -35,6 +35,15 @@ ks mcp serve --data <data> --http 127.0.0.1:8790 --min-role reader
 - Host check: loopback names (`localhost`, `127.0.0.1`, `::1`) are always accepted, so an SSH tunnel works without extra settings. To serve other names, list them with `--allowed-host <name>[,<name>...]` (repeatable; omit the port). An empty value is ignored.
 - Requests with an `Origin` header are rejected unless listed with `--allowed-origin`. Command-line clients send none.
 - `--keep-warm <minutes>` (off by default, 1 or more) is for a virtual server whose host takes idle memory back, so that the first search after a pause is slow ([why](HOW-IT-WORKS.md#where-it-runs-decided-2026-12-23)). At start, and again that many minutes after each round, the server reads what a search uses. It makes one embedding call (when `KS_EMBED_URL` is set), checks the files under `cards/` and `long/` as every search does, goes over the vocabulary (`terms`), and reads the index in Redis: the cards, their word index (`pairs`: one short query for every two neighbouring letters in the cards), and the words, table and vectors of the passages. It does not read the passage table that the `ks` process keeps in its own memory, nor the text of the long summaries. It uses its own connection and only reads. Each round writes one log line, `ks mcp keep-warm embedding=ok files=<n> terms=<n> cards=<n> pairs=<n> words=<n> passages=<n> vectors=<n> ms=<n>`. What fails is named in that line (`embedding=failed (...)`, `files=failed (...)`, `redis=failed (...)`), and the server goes on.
+- `--topic-policy <file>` (off by default) says for how many days the cards of each topic stay current ([format](../ARCHITECTURE.md#3-search-flow-the-method-chosen-by-evaluation-2026-11-10)). The server does not start when the file cannot be loaded, and reads it only at start. With it, every `ks_search` result, for every role, has these fields; the order of the results is the same as without it.
+
+  | Field | Meaning |
+  | --- | --- |
+  | `candidates[].topic`, `candidates[].published_at` | The card's topic and publication date (`null` when the card has none) |
+  | `candidates[].period.status` | `within`, `beyond` (older than its topic stays current) or `unknown` (no readable publication date) |
+  | `candidates[].period.age_days`, `.current_days` | Age in days (`null` when unknown) and the number of days cards of the topic stay current |
+  | `period_policy` | `version` of the policy and `as_of`, the UTC date the ages were counted to |
+
 - Each request writes one log line to stderr: key id, role, tool, latency, result code. The key itself is never logged.
 
 ## User: connect with the key

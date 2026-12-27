@@ -44,6 +44,36 @@ A card's `limits` are not a basis for setting the tier. They are conditions for 
 
 There is a reason for this. In a small-scale evaluation, when the judge was forced to weigh conflicts between `limits` and the task's conditions, usable cards were dropped from the candidates more often. We judged that the cost of missing a reusable card is higher, so the rules cover only the tier judgment and leave the condition check to a human.
 
+## Currency review
+
+The tier says how well the card's problem matches the task. It does not say whether what the card states still holds. Review that separately for every A, B and C card, after its tier is set, and do not move the tier because of the result.
+
+**Only when the response has `period_policy`.** Without it the server has no topic policy and the candidates carry no date. Then review nothing here and leave no card out because of its date. Write "not reviewed: the server has no topic policy" in the currency column, with the `published_at` of a card you have already opened with `ks_get`. Do not open cards only to read their dates.
+
+**When the task asks about a past version or a past time, this rule comes before the rest.** Judge for that time: a card that fits it is `current` for this task, however old it is and whatever was published later. Write "fits the version (or time) asked about" as the reason. The table below does not apply to that card.
+
+Read the candidate's `period.status` and `published_at`, and look for claims in the card's title, problems, summary and `limits`. Reading `limits` here still does not move the tier.
+
+- `period.status` is `within` (published no longer ago than cards of its topic stay current), `beyond` (longer ago) or `unknown` (no publication date). Never read `unknown` as recent.
+- A claim is tied to its date when it depends on a model or version name, a price, an API name or option, or a word like "latest" or "newest".
+- A claim is supported only by **another card** whose own `period.status` is `within` and which states the same. The card's own text does not support it, and neither does the `ks_get` text of that same card.
+- A claim is refuted only by a card with a **later `published_at`** than the card under review, or by the card's own text. An older card never makes a newer one `outdated`. When either of the two cards has no date, neither is later, so an undated card never refutes a dated one. Mention such a contradiction in the reason.
+
+Take the first row that fits:
+
+| What you found | `within` | `beyond` | `unknown` |
+| --- | --- | --- | --- |
+| A card published later, or the card's own text, shows that a claim of the card no longer holds (a later version, a changed price, a removed option) | `outdated` | `outdated` | `outdated` |
+| No claim tied to its date | `current` | `current` | `current` |
+| A claim tied to its date, supported by another card that is `within` | `current` | `current` | `current` |
+| A claim tied to its date, without that support | `current` | `needs checking` | `needs checking` |
+
+- Every `beyond` card is reviewed. An `unknown` card is reviewed when it has a claim tied to its date. A `within` card needs no support.
+- Write the reason: for `current`, `within`, or "no claim tied to its date", or the quoted support and the id of the card it comes from; for `needs checking`, the claim, quoted; for `outdated`, the claim and what replaced it, both quoted, with the id.
+- The evidence is what `ks_search` and `ks_get` returned. What you remember is not evidence that a claim still holds, and a price or a version written on a card does not show that it is still the price or version today.
+- Leave a `needs checking` or `outdated` card out of what you recommend applying now, and say what has to be checked.
+- In Korean the three are `현재 유효`, `확인 필요` and `낡음`.
+
 ## Example (a made-up example)
 
 Task: "I want to find slow requests in web server logs and narrow down candidate causes". The terms used are `request-id`, `latency`, and the Korean problem phrase meaning "narrowing down the cause from logs alone". Cards are written in Korean; their sentences are shown here in English translation.

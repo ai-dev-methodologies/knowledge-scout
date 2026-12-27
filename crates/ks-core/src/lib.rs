@@ -10,6 +10,7 @@ pub mod fusion;
 pub mod index;
 pub mod normalize;
 pub mod passages;
+pub mod period;
 pub mod pool;
 pub mod queue;
 pub mod testkit;

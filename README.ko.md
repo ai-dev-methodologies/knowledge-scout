@@ -119,6 +119,9 @@ ks eval --golden examples/sample-data/queries.json --data examples/sample-data \
 
 채택한 글은 `ks collect`가 HTTPS로 가져옵니다. robots.txt를 지키고 호스트별 속도 제한을 두며 사설 주소는 거부합니다. 카드와 긴 요약은 `ks` 밖에서 API나 Claude Code 서브에이전트가 씁니다. 카드를 들여올 때는 `ks card import`가 검사합니다. 자세한 내용은 [docs/collect.md](docs/collect.md)와 [ARCHITECTURE.md](ARCHITECTURE.md#11-discovery)(둘 다 영문)에 있습니다.
 
+### 얼마나 모으고 언제까지 최신으로 볼까
+숫자는 주제마다 두 개입니다. 하나는 수집할 때 받는 글의 최대 나이(`max_age_days`)이고 다른 하나는 검색에서 카드를 다시 확인하라고 표시하는 선(`--topic-policy`, 아직 릴리스 전)입니다. 점수도 나이를 제한합니다. 그래서 수집 범위는 반감기·채택 기준과 함께 정해야 합니다. 검토 구간을 한꺼번에 채택하지는 마세요. 고르는 법과 `ks`가 대신 해 주지 않는 규칙은 [수집·최신 기준 정책](docs/ko/collection-policy.md)에 있습니다.
+
 <!-- s:remote -->
 ## 원격 MCP (v0.2.0)
 내가 발급한 키로 다른 사람이 자기 Claude Code에서 내 카드를 검색할 수 있습니다([docs/ko/REMOTE-MCP.md](docs/ko/REMOTE-MCP.md)).
@@ -151,7 +154,7 @@ ks eval --golden examples/sample-data/queries.json --data examples/sample-data \
 <!-- s:docs -->
 ## 문서와 라이선스
 - **설치와 운영:** [INSTALL](docs/ko/INSTALL.md), [OPERATIONS](docs/ko/OPERATIONS.md), [REMOTE-MCP](docs/ko/REMOTE-MCP.md), [SECURITY](docs/ko/SECURITY.md)
-- **설계 이해하기:** [HOW-IT-WORKS](docs/ko/HOW-IT-WORKS.md), [ARCHITECTURE](ARCHITECTURE.md)(영문), [SEARCH-AND-RAG](docs/ko/SEARCH-AND-RAG.md)
+- **설계 이해하기:** [HOW-IT-WORKS](docs/ko/HOW-IT-WORKS.md), [ARCHITECTURE](ARCHITECTURE.md)(영문), [SEARCH-AND-RAG](docs/ko/SEARCH-AND-RAG.md), [수집 정책](docs/ko/collection-policy.md)
 - **측정과 조정:** [eval](docs/eval.md)(영문), [FUSION](docs/FUSION.md)(영문)
 
 라이선스는 Apache-2.0입니다([LICENSE](LICENSE)). 빌려 온 코드의 출처는 [NOTICE](NOTICE)에 적어 두었습니다.

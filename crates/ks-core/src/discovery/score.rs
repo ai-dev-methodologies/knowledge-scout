@@ -149,6 +149,12 @@ pub fn freshness(age_days: Option<f64>, half_life_days: f64, unknown_age_days: f
     (-age / half_life_days).exp2()
 }
 
+/// The oldest age in days at which `most · F` is still at least `tau`, `most` being the highest `N · P` an article can
+/// have. R is at most 1, so no such article reaches `tau` when older. `None` when `most` is not above `tau`.
+pub fn reach_days(half_life_days: f64, most: f64, tau: f64) -> Option<f64> {
+    (most > tau).then(|| half_life_days * (most / tau).log2())
+}
+
 /// P from (accepted, rejected) counts of the author and the publication: `0.5 + 0.5 · m`, where m is the mean of the
 /// Beta(1, 1) posterior means of the sources present (0.5 when there is none).
 pub fn source_prior(author: Option<(u32, u32)>, publication: Option<(u32, u32)>) -> f64 {

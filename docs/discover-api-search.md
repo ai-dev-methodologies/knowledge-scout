@@ -111,7 +111,7 @@ Results are not cut at a position marker (a search ranks by relevance); URLs alr
 Put one channel in a throwaway directory and poll it twice at most:
 
 ```sh
-ks discover init --dir /tmp/ks-brave-check      # then edit discovery.yaml and topics.yaml as above
+ks discover init --no-ask --dir /tmp/ks-brave-check      # then edit discovery.yaml and topics.yaml as above
 ks discover poll --dir /tmp/ks-brave-check --max-channels 1
 ks discover providers --dir /tmp/ks-brave-check
 ```

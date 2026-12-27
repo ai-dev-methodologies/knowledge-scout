@@ -24,6 +24,7 @@ use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited};
 use ks_core::auth::{key_hash, AuthStore, KeyMeta, RedisAuthStore, Role, KEY_PREFIX};
 use ks_core::card::{Card, Scope};
 use ks_core::collect::md_paths;
+use ks_core::period::Policy;
 use rmcp::transport::streamable_http_server::{session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService};
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -47,6 +48,8 @@ pub struct HttpOpts {
     pub no_auth: bool,
     /// Minutes between two rounds of `keep_warm`; None: off.
     pub keep_warm: Option<u32>,
+    /// `--topic-policy`, already loaded.
+    pub policy: Option<Policy>,
 }
 
 type Body = BoxBody<Bytes, Infallible>;
@@ -235,7 +238,7 @@ pub fn serve_http(data: PathBuf, vocab: Option<PathBuf>, backend: Backend, o: Ht
     };
     let hosts = allowed_hosts(&o.allowed_hosts);
     let vocab_file = mcp::vocab_path(&data, vocab)?;
-    let ks = mcp::build(data.clone(), Some(vocab_file.clone()), backend, true)?;
+    let ks = mcp::build(data.clone(), Some(vocab_file.clone()), backend, true, o.policy)?;
     let warm = o.keep_warm.map(|minutes| (minutes, ks.vocab()));
     let gate = Arc::new(Gate { mcp: mcp_service(ks, hosts.clone(), o.allowed_origins.clone()), auth, min_role: o.min_role });
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -283,7 +286,7 @@ mod tests {
             Fixture(root)
         }
         fn ks(&self) -> Ks {
-            mcp::build(self.0.clone(), None, Backend::File, true).unwrap()
+            mcp::build(self.0.clone(), None, Backend::File, true, None).unwrap()
         }
     }
     impl Drop for Fixture {

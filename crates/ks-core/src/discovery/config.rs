@@ -616,6 +616,11 @@ impl Topics {
     }
 }
 
+/// YAML read as a type the caller owns (the answers file of `ks discover init`).
+pub fn from_yaml<T: serde::de::DeserializeOwned>(yaml: &str) -> Result<T> {
+    serde_yaml::from_str(yaml).map_err(|e| Error::msg(e.to_string()))
+}
+
 fn check(ok: bool, msg: &str) -> Result<()> {
     if ok {
         Ok(())

@@ -15,6 +15,7 @@ use ks_core::collect::{collect, md_paths, parse_queries};
 use ks_core::index::{Application, Fingerprints, Index};
 use ks_core::normalize::js_trim;
 use ks_core::passages::{env_embedder, Meaning, PassageSearch, PassageSet, VectorCache, MIN_VECTOR_SHARE};
+use ks_core::period::Policy;
 use ks_core::pool::{load_pool, ExcludedKind, Pool};
 use ks_core::validate::validate_card;
 use ks_core::vocab::Vocab;
@@ -197,6 +198,9 @@ struct ServeArgs {
     /// Read what a search uses (one embedding, the file check, the vocabulary and the index in Redis) at start and again MINUTES after each round. Keeps it in memory on a virtual server whose host takes idle memory back. Off by default
     #[arg(long, value_name = "MINUTES", requires = "http", value_parser = clap::value_parser!(u32).range(1..))]
     keep_warm: Option<u32>,
+    /// How many days the cards of each topic stay current (JSON). With it, ks_search marks every candidate with its topic, publication date and period; the order stays. The server does not start when the file cannot be loaded
+    #[arg(long, value_name = "FILE")]
+    topic_policy: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -620,11 +624,12 @@ fn record(r: RecordCmd) -> Result<ExitCode> {
 }
 
 fn mcp_serve(a: ServeArgs) -> Result<ExitCode> {
+    let policy = a.topic_policy.as_deref().map(Policy::load).transpose()?;
     match a.http {
-        None => mcp::serve(a.data, a.vocab, a.backend)?,
+        None => mcp::serve(a.data, a.vocab, a.backend, policy)?,
         Some(addr) => {
             let min_role = a.min_role.map_or(Role::Reader, RoleArg::role);
-            let opts = http::HttpOpts { addr, allowed_hosts: a.allowed_host, allowed_origins: a.allowed_origin, min_role, no_auth: a.no_auth, keep_warm: a.keep_warm };
+            let opts = http::HttpOpts { addr, allowed_hosts: a.allowed_host, allowed_origins: a.allowed_origin, min_role, no_auth: a.no_auth, keep_warm: a.keep_warm, policy };
             http::serve_http(a.data, a.vocab, a.backend, opts)?
         }
     }
